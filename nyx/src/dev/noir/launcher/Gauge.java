@@ -11,6 +11,11 @@ final class Gauge extends View {
     static final float MAX_RPM = 5000f, RED_FROM = 4200f;
     private static final float START = 150f, SWEEP = 240f;
 
+    static final int AMBER = 0xFFE0A030;
+    /** rpm a cold engine should stay under, 0 = no such zone */
+    static float cold;
+    private static int tone(float rpm, int normal) { return rpm >= RED_FROM ? Ui.RED : cold > 0 && rpm >= cold ? AMBER : normal; }
+
     private float rpmTarget = -1, rpmShown = 0;
     private String speed = "--", unit = "km/h", sub = "";
     private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG),
@@ -62,6 +67,11 @@ final class Gauge extends View {
         red.setStrokeCap(Paint.Cap.BUTT);
         float a0 = START + SWEEP * RED_FROM / MAX_RPM;
         c.drawArc(in, a0, START + SWEEP - a0, false, red);
+        if (cold > 0 && cold < RED_FROM) {
+            float a1 = START + SWEEP * cold / MAX_RPM;
+            red.setColor(AMBER);
+            c.drawArc(in, a1, a0 - a1, false, red);
+        }
 
         // ticks every 500 rpm, numbers every 1000
         tick.setStrokeCap(Paint.Cap.ROUND);
@@ -72,7 +82,7 @@ final class Gauge extends View {
             boolean major = k % 2 == 0;
             float r1 = ri - stroke * 0.5f, r2 = r1 - (major ? stroke * 0.9f : stroke * 0.45f);
             tick.setStrokeWidth(major ? stroke * 0.16f : stroke * 0.1f);
-            tick.setColor(k * 500 >= RED_FROM ? Ui.RED : major ? Ui.TEXT_2 : Ui.TEXT_3);
+            tick.setColor(tone(k * 500, major ? Ui.TEXT_2 : Ui.TEXT_3));
             float ca = (float) Math.cos(a), sa = (float) Math.sin(a);
             c.drawLine(cx + ca * r1, cy + sa * r1, cx + ca * r2, cy + sa * r2, tick);
             if (major) {
@@ -105,17 +115,17 @@ final class Gauge extends View {
             c.translate(0, stroke * 0.22f);
             c.drawPath(needle, fill);
             c.restore();
-            fill.setColor(Ui.ACCENT);
+            fill.setColor(cold > 0 ? tone(rpmShown, Ui.ACCENT) : Ui.ACCENT);
             c.drawPath(needle, fill);
             fill.setStyle(Paint.Style.STROKE);
         } else if (sw > 0.5f) {
-            int col = rpmShown >= RED_FROM ? Ui.RED : Ui.BRIGHT;
+            int col = tone(rpmShown, Ui.BRIGHT);
             glow.setStrokeWidth(stroke * 2.2f);
             glow.setColor((col & 0x00FFFFFF) | (Ui.isLight ? 0x10000000 : 0x22000000));
             c.drawArc(oval, START, sw, false, glow);
             fill.setStrokeWidth(stroke);
             fill.setColor(col);
-            fill.setShader(!Ui.theme.glass && !Ui.theme.metal || col == Ui.RED ? null : new android.graphics.LinearGradient(cx - r, cy, cx + r, cy, Ui.ACCENT, Ui.SECOND, android.graphics.Shader.TileMode.CLAMP));
+            fill.setShader(!Ui.theme.glass && !Ui.theme.metal || col != Ui.BRIGHT ? null : new android.graphics.LinearGradient(cx - r, cy, cx + r, cy, Ui.ACCENT, Ui.SECOND, android.graphics.Shader.TileMode.CLAMP));
             c.drawArc(oval, START, sw, false, fill);
             // tip dot
             double a = Math.toRadians(START + sw);
@@ -135,7 +145,7 @@ final class Gauge extends View {
         small.setTextSize(d * 0.052f);
         c.drawText(unit.toUpperCase(java.util.Locale.FRANCE), cx, cy + d * 0.13f, small);
         if (!sub.isEmpty()) {
-            small.setColor(rpmShown >= RED_FROM ? Ui.RED : Ui.TEXT);
+            small.setColor(tone(rpmShown, Ui.TEXT));
             small.setTextSize(d * 0.06f);
             c.drawText(sub, cx, cy + r * 0.86f, small);
         }

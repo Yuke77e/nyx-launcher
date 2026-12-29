@@ -192,6 +192,8 @@ public class MainActivity extends Activity {
         startObd();
         Esp.onChange = espChange;
         Esp.onMotion = espMotion;
+        Esp.onWatch = extras.carWatch;
+        Esp.onStart = extras.carStart;
         Esp.start();
         Nav.onChange = navChange;
         Nav.start(ui);
@@ -281,6 +283,8 @@ public class MainActivity extends Activity {
         }
         if (Esp.onChange == espChange) Esp.onChange = null;
         if (Esp.onMotion == espMotion) Esp.onMotion = null;
+        if (Esp.onWatch == extras.carWatch) Esp.onWatch = null;
+        if (Esp.onStart == extras.carStart) Esp.onStart = null;
         if (Car.listener == carListener) Car.listener = null;
         if (Car.accListener == accListener) Car.accListener = null;
         saveTrip();
@@ -1893,10 +1897,11 @@ public class MainActivity extends Activity {
             float batteryV = battery();
             vBatt.set(batteryV > 0 ? String.format(Locale.FRANCE, "%.1f", batteryV) : "--", "V", batteryV > 0 && batteryV < 11.9f ? Ui.ACCENT : Ui.TEXT);
             renderTank(vTank, vTankBar, vTankNote);
-            String chips = Car.anyOpen() ? Car.openSummary() : "Tout est fermé";
+            String wrong = Bench.active ? "" : Extras.watched.line();
+            String chips = Car.anyOpen() ? Car.openSummary() : wrong.isEmpty() ? "Tout est fermé" : wrong;
             if (Bench.active) chips = "ESSAI   ·   " + chips;
             vChips.setText(chips);
-            vChips.setTextColor(Car.anyOpen() ? Ui.ACCENT : Ui.TEXT_2);
+            vChips.setTextColor(Car.anyOpen() || !wrong.isEmpty() ? Ui.ACCENT : Ui.TEXT_2);
         }
         if (carTab == 2 && cBoostNow != null) {
             float[] b = Chart.stats(Car.hBoost, chBoost.windowMs), r = Chart.stats(Car.hRpm, chRpm.windowMs), s = Chart.stats(Car.hSpeed, chSpeed.windowMs);
@@ -2680,7 +2685,8 @@ public class MainActivity extends Activity {
             { "tripkm", "Distance du trajet" }, { "tripavg", "Moyenne du trajet" }, { "tripfuel", "Conso moyenne du trajet" }, { "tripcost", "Coût du trajet" },
             { "triptime", "Durée du trajet" }, { "doors", "Ouvertures" },
             { "heading", "Cap (GPS)" }, { "alt", "Altitude (GPS)" },
-            { "ext", "Température extérieure (ESP32)" }, { "tank", "Niveau de carburant (ESP32)" }, { "range", "Autonomie (ESP32)" }, { "odo", "Kilométrage (ESP32)" } };
+            { "ext", "Température extérieure (ESP32)" }, { "tank", "Niveau de carburant (ESP32)" }, { "range", "Autonomie (ESP32)" }, { "odo", "Kilométrage (ESP32)" },
+            { "crank", "Batterie au dernier démarrage (ESP32)" } };
     static final String DEFAULT_CAR_VALUES = "speed,fuel,water";
     final List<String> carTileKeys = new ArrayList<>();
     final List<Stat> carTileStats = new ArrayList<>();
@@ -2719,6 +2725,7 @@ public class MainActivity extends Activity {
             case "ext": return new String[] { Esp.linked() && !Float.isNaN(Esp.ext) ? String.format(Locale.FRANCE, "%.1f", Esp.ext) : "--", "°C", "Extérieur" };
             case "tank": { boolean l = tankLitres(); return new String[] { Tank.value(tankPct(), l), l ? "L" : "%", "Carburant" }; }
             case "range": { int own = Car.range(), r = own > 0 ? own : Tank.range(tankPct(), usualL100()); return new String[] { r >= 0 ? String.valueOf(r) : "--", "km", "Autonomie ≈" }; }
+            case "crank": { Starts.Start s = extras.starts().last(); return new String[] { s == null ? "--" : String.format(Locale.FRANCE, "%.1f", s.low), "V", "Au démarrage" }; }
             case "odo": return new String[] { Esp.km > 0 ? String.format(Locale.FRANCE, "%,d", Esp.km) : "--", "km", "Compteur" };
             case "heading": return new String[] { Compass.heading >= 0 ? Boot.point(Compass.heading) : "--", Compass.heading >= 0 ? Math.round(Compass.heading) % 360 + "°" : "", "Cap" };
             case "alt": return new String[] { Compass.altKnown() ? String.valueOf(Math.round(Compass.rawAlt + prefs.getInt("altOffset", -48))) : "--", "m", "Altitude" };
@@ -4517,7 +4524,7 @@ public class MainActivity extends Activity {
             { "Accueil et nuit", "Écrans d'accueil", "Mode nuit" },
             { "CarPlay", "Guidage CarPlay", "LIVI" },
             { "Dashcam", "Dashcam", "Caméra de recul", "Aide à la conduite", "Photos et vidéos" },
-            { "Voiture", "Voiture", "Commandes de la voiture", "Capteurs pluie et lumière" },
+            { "Voiture", "Voiture", "Compteur sans musique", "Moteur froid", "Commandes de la voiture", "Capteurs pluie et lumière" },
             { "Voiture 3D", "Voiture 3D" },
             { "Trajets", "Dernier trajet", "Carnet de pleins", "Essais et chrono", "Boussole et altitude" },
             { "Alertes", "Alertes", "Alerte de vitesse" },

@@ -17,6 +17,8 @@ import java.net.Socket;
  * V:deg=-120 (steering wheel angle, left > 0)
  * J:{...} answers to "learn ..." (Learn.java), "live ..." and "rec ..." (CanLive.java): the only things Nyx sends on this link
  * M:v=52,rpm=1800,eau=84,volt=14.2,g=3,hand=0,range=520 (speed, engine, water, battery, lever 0 P 1 R 2 N 3 D, handbrake, the car's own range)
+ * G:key=1,fl=0,fr=1,rl=0,rr=0 (ignition, windows open)  D:bsl=1,washlow=1 or D:none=0 (what the car complains about, see CarWatch)
+ * C:id=1700000000,avant=12.4,min=10.6,sec=1.2,eau=60 (the last engine start: battery before, lowest while cranking, seconds, water)
  * U:nt=1,dk=0,tu=0 (rain and light sensor: night, dusk, tunnel)  W:rs=2 (wiper level the rain sensor asks for, 0 none)
  */
 final class Esp {
@@ -84,6 +86,11 @@ final class Esp {
         return s;
     }
 
+    interface Watched { void car(boolean glass, java.util.Set<String> up); }
+    static Watched onWatch;
+    interface Started { void start(String line); }
+    static Started onStart;
+
     interface Told { void line(String json); }
     static volatile Told onLearn;
     private static volatile java.io.OutputStream out;
@@ -100,6 +107,12 @@ final class Esp {
 
     /** the driver's choice, kept by kombi.py too: distances read by themselves in reverse and at walking pace */
     static void radarAuto(boolean on) { send("radar auto " + (on ? 1 : 0)); }
+
+    /** what the cluster shows when nothing plays */
+    static void idle(android.content.SharedPreferences p) {
+        String a = p.getString("idleA", "eau"), b = p.getString("idleB", "volt"), s = a.isEmpty() ? "" : b.isEmpty() || b.equals(a) ? a : a + "," + b;
+        send("repos " + (s.isEmpty() ? "-" : s));
+    }
 
     static synchronized void start() {
         if (started) return;
@@ -118,6 +131,7 @@ final class Esp {
                         out = s.getOutputStream();
                         android.content.SharedPreferences p = Dash.prefs;
                         if (p != null && p.contains("radarAuto")) radarAuto(p.getBoolean("radarAuto", true));
+                        if (p != null && (p.contains("idleA") || p.contains("idleB"))) idle(p);
                         String l;
                         while ((l = r.readLine()) != null) {
                             l = l.trim();
@@ -163,6 +177,18 @@ final class Esp {
         if (l.length() < 3 || l.charAt(1) != ':') return false;
         long now = SystemClock.elapsedRealtime();
         linkAt = now;
+        if (l.startsWith("G:") || l.startsWith("D:")) {
+            final java.util.HashSet<String> up = new java.util.HashSet<>();
+            for (String kv : l.substring(2).split(",")) if (kv.endsWith("=1")) up.add(kv.substring(0, kv.length() - 2));
+            final boolean glass = l.charAt(0) == 'G';
+            main.post(new Runnable() { @Override public void run() { Watched w = onWatch; if (w != null && !Bench.active) w.car(glass, up); } });
+            return false;
+        }
+        if (l.startsWith("C:")) {
+            final String line = l;
+            main.post(new Runnable() { @Override public void run() { Started s = onStart; if (s != null && !Bench.active) s.start(line); } });
+            return false;
+        }
         if (l.startsWith("M:")) {
             final java.util.HashMap<String, Float> m = new java.util.HashMap<>();
             for (String kv : l.substring(2).split(",")) {

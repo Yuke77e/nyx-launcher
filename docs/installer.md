@@ -2,6 +2,8 @@
 
 ## 1. Construire l'application
 
+Cette étape est inutile avec l'APK fourni dans la page [Releases](https://github.com/Yuke77e/nyx-launcher/releases). Une version construite localement est signée avec une autre clé : pour passer de l'une à l'autre, il faut désinstaller la première.
+
 La construction n'utilise pas Gradle : `build.sh` appelle directement les outils du SDK. Sur Debian ou Ubuntu :
 
 ```sh

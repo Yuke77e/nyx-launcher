@@ -28,6 +28,87 @@ final class Extras {
     final MainActivity m;
     static final Alerts alerts = new Alerts();
     private static boolean summaryShown;
+    static final CarWatch watched = new CarWatch();
+    private static boolean watchLoaded;
+
+    /** bulbs, levels, pads and windows, as the car tells them */
+    final Esp.Watched carWatch = new Esp.Watched() { @Override public void car(boolean glass, java.util.Set<String> up) {
+        if (!watchLoaded) { watchLoaded = true; watched.load(m.prefs.getString("carSaid", "")); }
+        long t = android.os.SystemClock.elapsedRealtime();
+        CarWatch.Say s;
+        if (glass) {
+            boolean[] panes = new boolean[4];
+            for (int i = 0; i < 4; i++) panes[i] = up.contains(CarWatch.GLASS[i]);
+            if (!up.contains("key") && refuel != null) refuel.stop();
+            tell(watched.glass(panes, up.contains("key"), m.prefs.getBoolean("glassStop", true)));
+            s = watched.rain(Esp.rain() > 0, t);
+            if (m.prefs.getBoolean("glassRain", true)) tell(s);
+        } else {
+            watched.faults(up, t);
+            tell(watched.due(t, System.currentTimeMillis(), CarWatch.AGAIN[Math.max(0, Math.min(3, m.prefs.getInt("carAgain", 2)))]));
+            if (watched.dirty) { watched.dirty = false; m.prefs.edit().putString("carSaid", watched.save()).apply(); }
+        }
+    } };
+
+    private static final Starts starts = new Starts();
+    private static boolean startsLoaded;
+    Starts starts() { if (!startsLoaded) { startsLoaded = true; starts.load(m.prefs.getString("starts", "")); } return starts; }
+    final Esp.Started carStart = new Esp.Started() { @Override public void start(String line) {
+        long now = System.currentTimeMillis();
+        if (!starts().add(line, now)) return;
+        m.prefs.edit().putString("starts", starts.save()).apply();
+        if (!starts.weak(m.prefs.getFloat("alCrank", 9.5f)) || Math.abs(now - m.prefs.getLong("crankSaid", 0)) < 7 * 86_400_000L) return;
+        m.prefs.edit().putLong("crankSaid", now).apply();
+        alert("Batterie faible au démarrage", num("%.1f V au plus bas, deux fois de suite", starts.last().low), false);
+    } };
+
+    static final Cold cold = new Cold();
+    private static final Forgot forgot = new Forgot();
+    private static Refuel refuel;
+    private long averageAt;
+
+    /** cold engine, fill-ups, and the average the cluster may show */
+    private void engineWatch(long now) {
+        long t = android.os.SystemClock.elapsedRealtime();
+        int rpm = now - Car.lastRpm < 3000 ? Car.rpm : -1;
+        Gauge.cold = cold.limit(Car.water(), t, m.prefs.getInt("coldRpm", 2500), Gauge.RED_FROM);
+        if (cold.over(rpm, Gauge.cold, t) && m.prefs.getBoolean("coldBeep", false)) alert("Moteur froid", "Eau à " + Car.water() + " °C", false);
+        if (Car.canFresh()) {
+            int f = forgot.check(Car.speed, Car.handbrake, Lamps.has(Lamps.LEFT), Lamps.has(Lamps.RIGHT), t, m.prefs.getBoolean("forgotBrake", true), m.prefs.getInt("forgotTurn", 500));
+            if (f == Forgot.BRAKE) alert("Frein à main serré", "À desserrer avant de continuer", true);
+            else if (f != Forgot.NONE) alert("Clignotant resté allumé", f == Forgot.LEFT ? "À gauche" : "À droite", false);
+        }
+        if (refuel == null) { refuel = new Refuel(); refuel.ref = m.prefs.getInt("tankRef", -1); refuel.refAt = m.prefs.getLong("tankRefAt", 0); }
+        long before = refuel.refAt;
+        int rise = refuel.feed(MainActivity.tankLive() ? Esp.fuel : -1, now - Car.speedAt() < 5000 ? Car.speed : -1, t, now);
+        if (refuel.dirty) { refuel.dirty = false; m.prefs.edit().putInt("tankRef", refuel.ref).putLong("tankRefAt", refuel.refAt).apply(); }
+        if (rise > 0 && m.prefs.getBoolean("fillAuto", true) && m.fills.seen(rise, refuel.ref, before))
+            alert("Plein repéré", num("Environ %.0f L, à compléter dans Voiture, Pleins", Tank.litres(rise)), false);
+        if (now - averageAt > 10_000 && (m.prefs.getString("idleA", "eau") + m.prefs.getString("idleB", "volt")).contains("conso") && Car.tripL100() > 0) {
+            averageAt = now;
+            Esp.send(String.format(Locale.US, "conso %.1f", Car.tripL100()));
+        }
+    }
+
+    private static final String[] IDLE = { "", "eau", "volt", "ext", "auto", "conso" };
+    private void engineSettings() {
+        m.section("Compteur sans musique");
+        idleRow("En grand", "idleA", "eau", "Nyx");
+        if (!m.prefs.getString("idleA", "eau").isEmpty()) idleRow("En petit dessous", "idleB", "volt", "Rien");
+        m.section("Moteur froid");
+        intRow("Zone orange du compte-tours à partir de", "coldRpm", 2500, new int[] { 0, 2000, 2500, 3000 }, 0, " tr/min");
+        if (m.prefs.getInt("coldRpm", 2500) > 0) m.choiceRow("Alerte si le régime y reste", new String[] { "Oui", "Non" }, m.prefs.getBoolean("coldBeep", false) ? 0 : 1, new MainActivity.Choice() {
+            @Override public void choose(int w) { m.prefs.edit().putBoolean("coldBeep", w == 0).apply(); m.fillSettings(); } });
+    }
+    private void idleRow(String label, final String pref, String def, String none) {
+        m.choiceRow(label, new String[] { none, "Eau", "Batterie", "Dehors", "Autonomie", "Conso du trajet" }, Math.max(0, java.util.Arrays.asList(IDLE).indexOf(m.prefs.getString(pref, def))), new MainActivity.Choice() {
+            @Override public void choose(int w) { m.prefs.edit().putString(pref, IDLE[w]).apply(); Esp.idle(m.prefs); m.fillSettings(); } });
+    }
+
+    private void tell(CarWatch.Say s) {
+        if (s == null) return;
+        if (s.serious) critical(s.title, s.words); else alert(s.title, s.words, false);
+    }
 
     Extras(MainActivity m) { this.m = m; }
 
@@ -164,6 +245,7 @@ final class Extras {
         if (now - watchedAt < 900 || Bench.active) return;
         watchedAt = now;
         speedWatch(now);
+        engineWatch(now);
         loadThresholds();
         float volts = Car.volts() > 0 ? Car.volts() : now - m.batteryAt < 5000 ? m.batteryV : -1;
         int running = now - Car.lastRpm < 5000 ? (Car.rpm > 400 ? 1 : Car.rpm == 0 ? 0 : -1) : -1;
@@ -1121,11 +1203,22 @@ final class Extras {
 
     void settings() {
         sensorSettings();
+        engineSettings();
         m.section("Alertes");
         intRow("Moteur trop chaud à partir de", "alHot", 105, HOT, 0, " °C");
         voltRow("La batterie ne charge pas sous", "alCharge", 12.8f, CHARGE);
         voltRow("Batterie faible moteur coupé sous", "alBattery", 11.8f, WEAK);
+        voltRow("Batterie faible au démarrage sous", "alCrank", 9.5f, new float[] { 0, 9f, 9.5f, 10f });
+        m.choiceRow("Frein à main serré en roulant", new String[] { "Oui", "Non" }, m.prefs.getBoolean("forgotBrake", true) ? 0 : 1, new MainActivity.Choice() {
+            @Override public void choose(int w) { m.prefs.edit().putBoolean("forgotBrake", w == 0).apply(); m.fillSettings(); } });
+        intRow("Clignotant oublié après", "forgotTurn", 500, new int[] { 0, 300, 500, 1000 }, 0, " m");
         intRow("Verglas à partir de", "alFrost", 3, FROST, -100, " °C");
+        m.choiceRow("Ampoules, niveaux et plaquettes", new String[] { "Non", "Chaque semaine", "Chaque jour", "À chaque départ" }, Math.max(0, Math.min(3, m.prefs.getInt("carAgain", 2))), new MainActivity.Choice() {
+            @Override public void choose(int w) { m.prefs.edit().putInt("carAgain", w).apply(); m.fillSettings(); } });
+        m.choiceRow("Vitre ouverte en coupant le contact", new String[] { "Oui", "Non" }, m.prefs.getBoolean("glassStop", true) ? 0 : 1, new MainActivity.Choice() {
+            @Override public void choose(int w) { m.prefs.edit().putBoolean("glassStop", w == 0).apply(); m.fillSettings(); } });
+        m.choiceRow("Vitre ouverte quand il pleut", new String[] { "Oui", "Non" }, m.prefs.getBoolean("glassRain", true) ? 0 : 1, new MainActivity.Choice() {
+            @Override public void choose(int w) { m.prefs.edit().putBoolean("glassRain", w == 0).apply(); m.fillSettings(); } });
         Diag.settings(m);
         m.choiceRow("Alertes critiques par-dessus CarPlay" + (Over.allowed(m) ? "" : " (autorisation à donner)"), new String[] { "Oui", "Non" }, m.prefs.getBoolean("alOver", true) ? 0 : 1, new MainActivity.Choice() {
             @Override public void choose(int w) {
@@ -1224,6 +1317,8 @@ final class Extras {
         m.section("Carnet de pleins");
         m.choiceRow("Saisie", new String[] { "Le prix payé", "Le prix du litre" }, m.prefs.getBoolean("fillPerLitre", false) ? 1 : 0, new MainActivity.Choice() {
             @Override public void choose(int w) { m.prefs.edit().putBoolean("fillPerLitre", w == 1).apply(); m.fillSettings(); } });
+        m.choiceRow("Repérer les pleins avec la jauge", new String[] { "Oui", "Non" }, m.prefs.getBoolean("fillAuto", true) ? 0 : 1, new MainActivity.Choice() {
+            @Override public void choose(int w) { m.prefs.edit().putBoolean("fillAuto", w == 0).apply(); m.fillSettings(); } });
         m.choiceRow("Recaler la conso estimée", new String[] { "Oui", "Non" }, m.prefs.getBoolean("fillCal", true) ? 0 : 1, new MainActivity.Choice() {
             @Override public void choose(int w) { m.prefs.edit().putBoolean("fillCal", w == 0).apply(); m.fillSettings(); } });
 

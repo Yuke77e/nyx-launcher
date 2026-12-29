@@ -494,6 +494,23 @@ class Live:
         if diff or gone: self.say({'t': 'raw' if self.raw else 'val', 'v': diff, 'gone': gone})
         if self.file: self.status()
 
+    # ampoules, plaquettes, niveaux : positions des tables, jamais vues a 1 sur la voiture
+    FAULTS = ('pads', 'bfluid', 'ps', 'coollow', 'washlow', 'blbl', 'blbr', 'bhbl', 'bhbr', 'bfl', 'bfr', 'btfl', 'btfr', 'btrl', 'btrr', 'bsl', 'bsr', 'bs3', 'brl', 'brr', 'bpl1', 'bpl2')
+    GLASS = (('fl', 'gfl'), ('fr', 'gfr'), ('rl', 'grl'), ('rr', 'grr'))
+
+    def state(self, car):
+        """Contact et vitres, puis defauts presents (contact mis). Une valeur marquee fausse par l'utilisateur ne part pas."""
+        if 0x000 not in car.f: return []
+        if not hasattr(self, 'where'): self.where = {v[0]: v for v in table()}
+        def on(k):
+            if self.seen.get(k) == 'no': return 0
+            _, _, _, i, off, n, _ = self.where[k]; d = car.f.get(i)
+            return int(bool(d and len(d) * 8 >= off + n and field(d, off, n)))
+        key = car.bit(0x000, 0, 0x04)
+        out = ['G:key=%d,' % key + ','.join('%s=%d' % (z, on(k)) for z, k in self.GLASS)]
+        if key: out.append('D:' + (','.join(k + '=1' for k in self.FAULTS if on(k)) or 'none=0'))
+        return out
+
     def fuel(self, car):
         """Donnee a Nyx sauf si l'utilisateur l'a marquee fausse. Jauge a 1/2 pour 43 a 45 %."""
         d = car.f.get(0x090)
@@ -727,12 +744,12 @@ class Screen:
     """Choisit le texte. L'ESP32 fait defiler ; un texte qui change sans cesse ne defilerait jamais,
     donc distance et consigne passent l'une apres l'autre."""
     def __init__(self):
-        self.until, self.step, self.key = 0, 0, None
+        self.until, self.step, self.key = 0, 0, None; self.idle = False
 
-    def text(self, v, now, two):
+    def text(self, v, now, two, rest=(IDLE, '')):
         """Une ligne, ou (titre, artiste) si l'ESP32 sait afficher deux lignes (firmware v6)."""
         g = lambda k: v.get('Navigation.Guidance.' + k, '').strip()
-        far = num(g('ManeuverDistance'))
+        far = num(g('ManeuverDistance')); self.idle = False
         if g('IsActive') == 'true' and 0 <= far <= GUIDE_METRES:
             what = g('ManeuverText') or g('ManeuverRoad')
             if g('ManeuverRoad') and g('ManeuverRoad') not in what: what += ' ' + g('ManeuverRoad')
@@ -744,9 +761,81 @@ class Screen:
             return what if self.step and what else metres(far)
         self.key = None
         title, artist = v.get('Media.Played.Track', '').strip(), v.get('Media.Played.Artist', '').strip()
-        if two: return (title, artist) if title else (IDLE, '')
+        self.idle = not title
+        if two: return (title, artist) if title else rest
         if title: return title + (' - ' + artist if artist and artist not in title else '')
-        return IDLE
+        return ' '.join(rest).strip()
+
+
+class Idle:
+    """Ce que montre le compteur quand rien ne joue : une ou deux valeurs de la voiture, au choix dans Nyx.
+    repos eau,volt | repos - (seulement NYX) ; conso 6.4 (moyenne du trajet, calculee par Nyx)."""
+    KEYS = ('eau', 'volt', 'ext', 'auto', 'conso')
+    EVERY = 5                           # le compteur redessine a chaque changement : pas trop souvent
+
+    def __init__(self):
+        self.path = os.path.join(D, 'kombi-repos'); self.keys = ['eau', 'volt']; self.l100 = self.l100_at = self.at = 0; self.now = None; self.volt = None
+        try: self.keys = [k for k in open(self.path).read().strip().split(',') if k in self.KEYS][:2]
+        except OSError: pass
+
+    def command(self, words):
+        w = words.split()
+        if len(w) != 2: return
+        if w[0] == 'conso':
+            self.l100, self.l100_at = num(w[1]), time.monotonic()
+        elif w[0] == 'repos':
+            k = [x for x in w[1].split(',') if x in self.KEYS][:2]
+            if k == self.keys: return
+            self.keys, self.now = k, None
+            try:
+                with open(self.path, 'w') as f: f.write(','.join(k) or '-')
+            except OSError as e: log('choix du compteur non garde :', e)
+
+    def value(self, k, car, now):
+        f = car.f
+        def get(i, off, n): d = f.get(i); return field(d, off, n) if d and len(d) * 8 >= off + n else None
+        if k == 'eau': x = get(0x002, 32, 8); return 'Eau %d C' % (x - 40) if x and x < 255 else ''
+        if k == 'volt':
+            if not car.volt: return ''
+            if self.volt is None or abs(car.volt - self.volt) >= 1.5: self.volt = car.volt      # sans danser entre deux dixiemes
+            return '%.1f V' % (self.volt / 10)
+        if k == 'ext': x = get(0x017, 0, 8); return 'Dehors %d C' % round(x * .5 - 40) if x is not None and x < 255 else ''
+        if k == 'auto': x = get(0x0D4, 40, 16); return '%d km' % x if x and x < 2000 else ''
+        return '%.1f L/100' % self.l100 if 0 < self.l100 < 40 and now - self.l100_at < 60 else ''
+
+    def text(self, car, now):
+        """(titre, petite ligne). NYX quand le contact est coupe ou qu'aucune valeur n'est recue."""
+        if not car.bit(0x000, 0, 0x04): self.now = self.volt = None; return IDLE, ''
+        if self.now is None or now - self.at >= self.EVERY:
+            v = [x for x in (self.value(k, car, now) for k in self.keys) if x]
+            self.at, self.now = now, (v + ['', ''])[:2] if v else (IDLE, '')
+        return tuple(self.now)
+
+
+class Crank:
+    """Un demarrage : tension avant, tension la plus basse, duree, eau. Une ligne C: redite a Nyx, qui la reconnait a son numero."""
+    LAST = 15                           # un demarrage plus long que cela n'en est pas un
+
+    def __init__(self): self.volt = self.low = None; self.t0 = 0; self.before = None; self.line = None
+
+    def frame(self, i, d, car, now):
+        if i == 0x016 and d and 40 < d[0] < 200:
+            self.volt = d[0]
+            if self.t0: self.low = min(self.low or 255, d[0])
+        elif i == 0x000 and d:
+            if d[0] & 0x10 and d[0] & 0x04 and not self.t0:
+                r = car.f.get(0x002)
+                if r and len(r) >= 4 and 500 < field(r, 16, 16) < 8000: return      # moteur deja lance
+                self.t0, self.before, self.low = now, self.volt, None
+            elif self.t0 and not d[0] & 0x04: self.t0 = 0
+        elif i == 0x002 and self.t0 and len(d) >= 5:
+            rpm = field(d, 16, 16)
+            if now - self.t0 > self.LAST: self.t0 = 0
+            elif 600 < rpm < 8000:
+                if self.low and self.before:
+                    self.line = 'C:id=%d,avant=%.1f,min=%.1f,sec=%.1f' % (time.time(), self.before / 10, self.low / 10, now - self.t0) + (',eau=%d' % (d[4] - 40) if 0 < d[4] < 255 else '')
+                    log('demarrage', self.line)
+                self.t0 = 0
 
 
 # ---------------------------------------------------------------- ESP32
@@ -1154,12 +1243,12 @@ class Ear:
         if now - self.said > 20: self.said = now; self.tell("   j'ecoute toujours, %d messages, %d modules" % (self.n, len([m for m in self.mods if m])))
 
 
-def session(esp, nyx, livi, learn, live):
+def session(esp, nyx, livi, learn, live, idle):
     hunt = Hunt(nyx.say, live)
     ear = Ear(esp, nyx.say)
     radar = Radar(esp, nyx)
     trial = Trial(esp, nyx.say); seen = None; since_t = 0; road = turn = None
-    car, screen = Car(learn.map), Screen()
+    car, screen, crank = Car(learn.map), Screen(), Crank()
     esp.send('d')                       # redonne une fois toutes les valeurs
     heard = time.monotonic(); two = False; on = False; can = False; shown = None
     retry_at, retry, since, hits, slips, born = 0, 2, 0, 0, 0, 0; last_push = last_text = 0
@@ -1169,7 +1258,7 @@ def session(esp, nyx, livi, learn, live):
                 p = l[2:].split()
                 try:
                     i, n, d = int(p[1], 16), int(p[2]), bytes(int(x, 16) for x in p[3:])
-                    if len(d) == n: hunt.frame(i, d, car.f.get(i)); car.feed(i, d); live.frame(i, d); ear.frame(i, d)
+                    if len(d) == n: hunt.frame(i, d, car.f.get(i)); car.feed(i, d); crank.frame(i, d, car, time.monotonic()); live.frame(i, d); ear.frame(i, d)
                 except (ValueError, IndexError): pass
             elif l.startswith('S:'):
                 heard = time.monotonic(); was, can = can, 'can=1' in l
@@ -1206,20 +1295,20 @@ def session(esp, nyx, livi, learn, live):
                 if not done: tell('\u00c9chec', 1)
                 else: born = time.monotonic()
                 heard = time.monotonic(); continue
-            learn.command(c, can); live.command(c, car); trial.command(c, can); hunt.command(c, car); radar.command(c, can); ear.command(c, car, can)
+            idle.command(c); learn.command(c, can); live.command(c, car); trial.command(c, can); hunt.command(c, car); radar.command(c, can); ear.command(c, car, can)
         if born and now - born > 15: born = 0; nyx.say({'t': 'flash', 'm': "L'ESP32 n'a pas red\u00e9marr\u00e9 : reflashe-le par c\u00e2ble", 'end': 1})
         if not can and learn.run: learn.run = None; learn.say({'t': 'err', 'm': 'Le CAN est devenu silencieux'})
         learn.tick(car, now); live.tick(car, now); trial.tick(car, now); hunt.tick(car, now); radar.tick(car, now, ear.on or trial.todo is not None or not on); ear.tick(now)
         if now - heard > 8: raise OSError("l'ESP32 ne dit plus rien")
-        nyx.push(car.lines() + car.engine(now) + live.fuel(car), now - last_push >= 1)
+        nyx.push(car.lines() + car.engine(now) + live.state(car) + live.fuel(car) + ([crank.line] if crank.line else []), now - last_push >= 1)
         if now - last_push >= 1: last_push = now
         if can and now - last_text >= 0.5:
             last_text = now
-            t = screen.text(livi.v, now, two)
+            t = screen.text(livi.v, now, two, idle.text(car, now))
             t = (clean(t[0]), clean(t[1], ' ')) if two else (clean(t),)
             if t != seen: seen = t; since_t = now
             # CarPlay donne le titre puis l'artiste, avec parfois un vide entre deux chansons : attendre que ce soit pose
-            if shown and not guiding(livi.v) and now - since_t < (3 if t[0] == IDLE else 0.9): t = shown
+            if shown and not guiding(livi.v) and now - since_t < (3 if screen.idle else 0.9): t = shown
             if trial.done: trial.done = False; shown = None
             if trial.todo is None and t != shown:
                 if two: esp.send('D:' if guiding(livi.v) else pieces(t[1]))   # artiste en petit sous le titre, avant le titre (firmware v14)
@@ -1237,7 +1326,7 @@ def session(esp, nyx, livi, learn, live):
 
 def main():
     nyx, livi = Nyx(), Livi()
-    learn, live, none = Learn(nyx.say), Live(nyx.say), Car({})
+    learn, live, none = Learn(nyx.say), Live(nyx.say), Car({}); idle = Idle()
     nyx.start(); livi.start()
     told = None
     while True:
@@ -1246,7 +1335,7 @@ def main():
             esp = None
             try:
                 esp = Esp(path); log('ESP32 :', path); told = None
-                session(esp, nyx, livi, learn, live)
+                session(esp, nyx, livi, learn, live, idle)
             except OSError as e: why = '%s : %s' % (path, e)
             finally:
                 live.stop()
@@ -1256,7 +1345,7 @@ def main():
         if why != told: log(why); told = why
         for _ in range(15):
             time.sleep(0.2)
-            for c in nyx.commands(): learn.command(c, False); live.command(c, none); c.startswith(('flash ', 'essai ')) and nyx.say({'t': c[:5], 'm': "L'ESP32 n'est pas branch\u00e9 au poste", 'end': 1})
+            for c in nyx.commands(): idle.command(c); learn.command(c, False); live.command(c, none); c.startswith(('flash ', 'essai ')) and nyx.say({'t': c[:5], 'm': "L'ESP32 n'est pas branch\u00e9 au poste", 'end': 1})
 
 
 def flash(path, what='flash'):

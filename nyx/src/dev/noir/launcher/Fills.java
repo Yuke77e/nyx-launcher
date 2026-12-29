@@ -47,16 +47,45 @@ final class Fills {
         } catch (Exception ignored) {}
     }
 
-    /** Stores a fill made now; returns the message to show. */
-    String add(double litres, double euros, double odo, boolean full) {
+    // ---- fill-ups seen from the level in the tank: prefs "fillFound", waiting for the exact litres
+
+    JSONArray found() { try { return new JSONArray(m.prefs.getString("fillFound", "[]")); } catch (Exception e) { return new JSONArray(); } }
+
+    /** @return false when the driver has noted it already */
+    boolean seen(int rise, int pct, long before) {
+        List<Fuel.Fill> a = load();
+        if (!a.isEmpty() && a.get(a.size() - 1).time > before) return false;
+        try {
+            JSONArray j = found();
+            j.put(new JSONObject().put("t", System.currentTimeMillis()).put("l", Tank.litres(rise)).put("full", pct >= 90).put("odo", Math.max(0, Esp.km))
+                    .put("km", Car.totalKm).put("ek", Car.estKm).put("el", Car.estL));
+            while (j.length() > 5) j.remove(0);
+            m.prefs.edit().putString("fillFound", j.toString()).apply();
+        } catch (Exception e) { return false; }
+        fillPage();
+        return true;
+    }
+
+    private void forget(JSONObject one) {
+        JSONArray j = found();
+        for (int i = j.length() - 1; i >= 0; i--) if (j.optJSONObject(i).optLong("t") == one.optLong("t")) j.remove(i);
+        m.prefs.edit().putString("fillFound", j.toString()).apply();
+    }
+
+    /** Stores a fill made now, or the one seen earlier; returns the message to show. */
+    String add(double litres, double euros, double odo, boolean full) { return add(litres, euros, odo, full, null); }
+    String add(double litres, double euros, double odo, boolean full, JSONObject was) {
         List<Fuel.Fill> a = load();
         Fuel.Fill f = new Fuel.Fill();
         f.time = System.currentTimeMillis();
         f.litres = litres; f.euros = euros; f.odo = odo; f.full = full;
         f.km = Car.totalKm; f.estKm = Car.estKm; f.estL = Car.estL;
-        a.add(f);
+        if (was != null) { f.time = was.optLong("t"); f.km = was.optDouble("km"); f.estKm = was.optDouble("ek"); f.estL = was.optDouble("el"); forget(was); }
+        int at = a.size();
+        while (at > 0 && a.get(at - 1).time > f.time) at--;
+        a.add(at, f);
         save(a);
-        Fuel.Span s = Fuel.span(a, a.size() - 1);
+        Fuel.Span s = Fuel.span(a, at);
         if (s == null) return full && a.size() == 1 ? "Plein noté. La conso réelle arrive au prochain plein complet." : "Plein noté";
         String msg = num("Conso réelle : %.1f L/100", s.l100) + num(" sur %.0f km", s.distance);
         if (m.prefs.getBoolean("fillCal", true)) {
@@ -207,12 +236,28 @@ final class Fills {
         if (list == null) return;
         final List<Fuel.Fill> a = load();
         list.removeAllViews();
-        if (a.isEmpty()) {
+        if (a.isEmpty() && found().length() == 0) {
             TextView t = Ui.text(m, Ui.medium, 16, Ui.TEXT_2);
             t.setSingleLine(false);
             t.setText("Noter chaque plein à la pompe. Entre deux pleins complets, Nyx calcule la vraie consommation.");
             t.setPadding(Ui.u(8), Ui.u(8), Ui.u(8), Ui.u(8));
             list.addView(t);
+        }
+        JSONArray waiting = found();
+        for (int i = waiting.length() - 1; i >= 0; i--) {
+            final JSONObject one = waiting.optJSONObject(i);
+            TextView t = Ui.text(m, Ui.medium, 17, Ui.TEXT);
+            t.setText(date("d MMM", one.optLong("t")) + num("   ·   environ %.0f L, à compléter", one.optDouble("l")));
+            t.setPadding(Ui.u(18), Ui.u(16), Ui.u(14), Ui.u(16));
+            android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+            g.setCornerRadius(Ui.r(16));
+            g.setColor(Ui.CARD);
+            g.setStroke(Math.max(1, Ui.u(1.5f)), Gauge.AMBER);
+            t.setBackground(Ui.pressable(g, Ui.u(16)));
+            t.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { entry(one); } });
+            LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-1, -2);
+            tl.bottomMargin = Ui.u(8);
+            list.addView(t, tl);
         }
         for (int i = a.size() - 1; i >= 0; i--) {
             final int idx = i;
@@ -298,13 +343,16 @@ final class Fills {
         return true;
     }
 
-    void entry() {
+    void entry() { entry(null); }
+    /** @param was a fill-up seen by itself, or null */
+    void entry(final JSONObject was) {
         closeEntry();
         final boolean perLitre = m.prefs.getBoolean("fillPerLitre", false);
-        final String[] labels = { "Litres", perLitre ? "Prix du litre (€)" : "Prix payé (€)", "Kilométrage (facultatif)" };
+        final String[] labels = { was == null ? "Litres" : num("Litres (environ %.0f)", was.optDouble("l")), perLitre ? "Prix du litre (€)" : "Prix payé (€)", "Kilométrage (facultatif)" };
         final StringBuilder[] text = { new StringBuilder(), new StringBuilder(), new StringBuilder() };
         final int[] at = { 0 };
-        final boolean[] full = { true };
+        final boolean[] full = { was == null || was.optBoolean("full") };
+        if (was != null && was.optInt("odo") > 0) text[2].append(was.optInt("odo"));
         layer = new FrameLayout(m);
         Ui.page(layer);
         layer.setClickable(true);
@@ -313,8 +361,13 @@ final class Fills {
         LinearLayout head = new LinearLayout(m);
         head.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = Ui.text(m, Ui.light, 36, Ui.TEXT);
-        title.setText("Nouveau plein");
+        title.setText(was == null ? "Nouveau plein" : "Plein du " + date("d MMM", was.optLong("t")));
         head.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (was != null) {
+            LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(-2, -2);
+            il.rightMargin = Ui.u(12);
+            head.addView(button("Ce n'est pas un plein", false, new View.OnClickListener() { @Override public void onClick(View v) { forget(was); closeEntry(); fillPage(); } }), il);
+        }
         head.addView(button("Annuler", false, new View.OnClickListener() { @Override public void onClick(View v) { closeEntry(); } }));
         col.addView(head);
 
@@ -353,7 +406,7 @@ final class Fills {
                 if (l <= 0 || l > 90) { m.toast("Indique les litres (90 au maximum)"); return; }
                 double euros = perLitre ? price * l : price;
                 if (euros < 0 || euros > 400 || perLitre && price > 4) { m.toast("Prix à vérifier"); return; }
-                String msg = add(l, Math.round(euros * 100) / 100.0, odo, full[0]);
+                String msg = add(l, Math.round(euros * 100) / 100.0, odo, full[0], was);
                 closeEntry();
                 m.toast(msg);
                 fillPage();

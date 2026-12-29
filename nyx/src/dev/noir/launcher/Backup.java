@@ -24,7 +24,7 @@ final class Backup {
     /** what belongs to the moment, not to the settings */
     static final String[] VOLATILE = { "trip", "tripAt", "weatherCache", "weatherCacheAt", "accOffAt", "glass", "backupUri", "liviToken", "dashTries" };
     /** history, saved or not as the user chooses */
-    static final String[] HISTORY = { "journal", "chrono", "fills", "totalKm", "estKm", "estL" };
+    static final String[] HISTORY = { "journal", "chrono", "fills", "starts", "totalKm", "estKm", "estL" };
 
     static boolean in(String[] a, String k) {
         for (String s : a) if (s.equals(k)) return true;

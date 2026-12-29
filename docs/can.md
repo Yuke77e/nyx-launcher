@@ -39,7 +39,7 @@ Le SN65HVD230 est conçu pour le CAN rapide. Sans sa résistance et avec une mas
 
 ## Écoute
 
-1. Compiler `esp32/ecoute/ecoute.ino` avec l'IDE Arduino ou `arduino-cli` : cœur `esp32` 2.0.9, carte « ESP32S3 Dev Module », option « USB CDC On Boot » activée. Le débit se règle dans `startCan()` selon la formule `80 MHz / brp / (1 + tseg_1 + tseg_2)`.
+1. Utiliser `ecoute-esp32s3.bin` de la page [Releases](https://github.com/Yuke77e/nyx-launcher/releases), à écrire à l'adresse `0x0`, ou compiler `esp32/ecoute/ecoute.ino` avec l'IDE Arduino ou `arduino-cli` : cœur `esp32` 2.0.9, carte « ESP32S3 Dev Module », option « USB CDC On Boot » activée. Le débit se règle dans `startCan()` selon la formule `80 MHz / brp / (1 + tseg_1 + tseg_2)`.
 2. Téléverser le programme par le port UART. Certaines cartes exigent de maintenir BOOT et d'appuyer sur RST.
 3. Ouvrir `esp32/ecoute/enregistreur.html` dans Chrome ou Edge et établir la connexion. Avec un PC portable, relier la masse de l'ESP32 à la caisse de la voiture.
 

@@ -17,7 +17,8 @@ Le dépôt contient le launcher Android, le programme d'un ESP32 qui lit le CAN 
 - Dashcam Wi-Fi en direct, caméra de recul avec lignes de guidage, détection des véhicules et des piétons.
 - Diagnostic moteur par OBD : codes défaut expliqués, valeurs en direct, vue des organes concernés.
 - Météo, carnet de pleins, journal des trajets et estimation de la consommation.
-- Titre et guidage affichés au compteur de la W203.
+- Alertes de la voiture : ampoules, niveaux, plaquettes, vitres ouvertes, frein à main ou clignotant oublié, moteur froid.
+- Titre, guidage ou valeurs de la voiture affichés au compteur de la W203.
 
 ### Thèmes
 
@@ -69,7 +70,9 @@ flowchart LR
 
 ## Installation
 
-Sur un PC Linux disposant du SDK Android :
+L'application et les programmes de l'ESP32 compilés sont disponibles dans la page [Releases](https://github.com/Yuke77e/nyx-launcher/releases). L'APK s'installe avec `adb install -r` ou depuis une clé USB.
+
+Pour construire l'application, sur un PC Linux disposant du SDK Android :
 
 ```sh
 cd nyx && ./build.sh

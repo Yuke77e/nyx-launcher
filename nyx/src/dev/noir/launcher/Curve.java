@@ -21,6 +21,8 @@ final class Curve extends View {
     String empty = "";
     /** values in order rather than against time: no seconds along the bottom */
     boolean plain;
+    /** what the bottom of the scale stands for */
+    float low;
 
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG), grid = new Paint(), txt = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path p = new Path();
@@ -60,7 +62,7 @@ final class Curve extends View {
         }
         float padL = separate ? Ui.u(2) : Ui.u(52), padB = separate ? Ui.u(2) : Ui.u(22), padT = Ui.u(8);
         float gw = w - padL - Ui.u(6), gh = h - padB - padT;
-        hi = Chart.niceCeil(Math.max(hi, 0.1f));
+        hi = low + Chart.niceCeil(Math.max(hi - low, 0.1f));
         end = Math.max(end, 1);
         grid.setColor(Ui.CARD_EDGE);
         grid.setStrokeWidth(Math.max(1, Ui.u(1)));
@@ -69,7 +71,7 @@ final class Curve extends View {
             c.drawLine(padL, y, padL + gw, y, grid);
             if (!separate && !lines.isEmpty()) {
                 txt.setTextAlign(Paint.Align.RIGHT);
-                c.drawText(String.format(Locale.FRANCE, hi < 5 ? "%.1f" : "%.0f", hi * g / 3f), padL - Ui.u(8), y + Ui.u(4), txt);
+                c.drawText(String.format(Locale.FRANCE, hi - low < 5 || low > 0 ? "%.1f" : "%.0f", low + (hi - low) * g / 3f), padL - Ui.u(8), y + Ui.u(4), txt);
             }
         }
         if (!separate && !plain) {
@@ -89,7 +91,7 @@ final class Curve extends View {
             boolean pen0 = false;
             for (int k = 0; k < l.v.length && k < l.t.length; k++) {
                 if (Float.isNaN(l.v[k])) continue;      // a value read every other cycle: join across
-                float x = padL + gw * l.t[k] / end, y = padT + gh - gh * Math.max(0, l.v[k]) / top;
+                float x = padL + gw * l.t[k] / end, y = padT + gh - (separate ? gh * Math.max(0, l.v[k]) / top : gh * Math.max(0, l.v[k] - low) / (top - low));
                 if (pen0) p.lineTo(x, y); else p.moveTo(x, y);
                 pen0 = true;
             }

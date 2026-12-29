@@ -32,6 +32,9 @@ Nyx utilise la source la plus précise parmi celles disponibles :
 | `U:nt=1,dk=0,tu=0` | capteur de lumière : nuit, pénombre, tunnel |
 | `P:fl=,fml=,fmr=,fr=,rl=,rml=,rmr=,rr=` | radars de stationnement, en cm ; zone absente si aucun obstacle |
 | `T:fl=2.2,fr=2.2,rl=2.4,rr=2.4` | pression des pneus, en bar |
+| `G:key=1,fl=0,fr=1,rl=0,rr=0` | contact, puis vitres ouvertes |
+| `D:bsl=1,washlow=1` | défauts signalés par la voiture (ampoules, niveaux, plaquettes), ou `D:none=0` |
+| `C:id=1700000000,avant=12.4,min=10.6,sec=1.2,eau=60` | dernier démarrage : tension avant, tension minimale, durée en secondes, température d'eau |
 | `S:can=1` | réception du CAN |
 
 La lecture de ces lignes est assurée par `Esp.java`, à compléter pour toute donnée supplémentaire.
@@ -81,13 +84,17 @@ Sans CAN, un boîtier OBD fournit la vitesse, le régime et la température d'ea
 
 Ces données proviennent du boîtier CAN du poste, par la diffusion `com.qf.vehicle.action.DATA_SHARE` (`Car.java`). Sur un autre poste, la page de diagnostic de Nyx affiche les diffusions reçues ; `ACTION_SHARE` et le décodage sont à modifier en conséquence. `kombi.py` décode également les portes (groupe « Portes » de `table()`), mais ne les transmet pas encore à Nyx.
 
+### Ampoules, niveaux, plaquettes et vitres
+
+`kombi.py` lit ces signaux dans `table()` ; les listes `FAULTS` et `GLASS` de la classe `Live` indiquent ceux qui sont transmis à Nyx. Les textes et les délais des alertes sont définis dans `CarWatch.java`. Sur la W203, les positions proviennent des tables publiées et aucun de ces défauts n'a été observé sur la voiture de test. Une valeur marquée comme fausse dans Valeurs en direct ne déclenche plus d'alerte.
+
 ### Radars de stationnement
 
 Sur la W203, `kombi.py` interroge le module des radars (classe `Radar`), ce qui implique d'émettre sur le bus. Cette fonction est propre à cette voiture et se désactive avec `radar auto 0`. Sur un autre véhicule, rechercher d'abord une trame qui varie en présence d'un obstacle, puis transmettre les distances par la ligne `P:`.
 
 ### Affichage au compteur
 
-Fonction propre au compteur de la W203 (`esp32/radio/radio.h`). Sur une autre voiture, conserver l'ESP32 en écoute seule ; Nyx ne dépend pas de l'émission.
+Fonction propre au compteur de la W203 (`esp32/radio/radio.h`). Sur une autre voiture, conserver l'ESP32 en écoute seule ; Nyx ne dépend pas de l'émission. Sans musique ni guidage, le compteur affiche une ou deux valeurs au choix : eau, batterie, température extérieure, autonomie ou consommation du trajet (classe `Idle` de `kombi.py`).
 
 ## Calculs
 
@@ -110,6 +117,14 @@ De nombreux moteurs diesel ne communiquent pas leur débit de carburant. Nyx est
 | `SHIFT` | vitesses de passage des rapports |
 
 `tests/unit/B.java` compare le résultat aux valeurs du constructeur sur le cycle NEDC, à remplacer par celles du véhicule. Le carnet de pleins corrige ensuite l'estimation à partir de deux pleins complets.
+
+### Moteur froid
+
+`Cold.java` calcule le début de la zone orange du compte-tours selon la température d'eau. Les seuils sont des valeurs prudentes choisies pour ce projet, et non des données du constructeur.
+
+### Pleins repérés et démarrages
+
+`Refuel.java` propose un plein lorsque le niveau de carburant augmente d'au moins 8 % entre deux trajets. `Starts.java` conserve la tension minimale de chaque démarrage ; le seuil d'alerte de 9,5 V se règle à l'écran.
 
 ### Rapport engagé
 

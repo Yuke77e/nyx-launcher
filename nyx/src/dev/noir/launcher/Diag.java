@@ -1027,6 +1027,7 @@ final class Diag {
         if (!linked()) para(l, "OBD non connecté", 18, Ui.TEXT_2, 6, Ui.regular).setGravity(Gravity.CENTER);
         LinearLayout s = column();
         put(scroll(s), 384, 100, -1, -1);
+        if (!Demo.on) starts(s);
         for (int i = 0; i < 4; i++) {
             final int k = i;
             LinearLayout r = new LinearLayout(m);
@@ -1049,6 +1050,38 @@ final class Diag {
             lp.bottomMargin = Ui.u(12);
             s.addView(r, lp);
         }
+    }
+
+    /** the lowest voltage of each start, noted by itself through the ESP32 */
+    private void starts(LinearLayout to) {
+        java.util.List<Starts.Start> a = m.extras.starts().all;
+        LinearLayout c = column();
+        c.setPadding(Ui.u(22), Ui.u(16), Ui.u(20), Ui.u(17));
+        c.setBackground(card(Ui.CARD, Ui.CARD_EDGE, 20));
+        para(c, "Démarrages", 19, Ui.TEXT, 0, Ui.medium);
+        if (a.isEmpty()) para(c, "Le prochain démarrage sera noté ici.", 17, Ui.TEXT_2, 4, Ui.regular);
+        else {
+            Starts.Start l = a.get(a.size() - 1);
+            Health.Item v = Health.battery(1, l.low);
+            para(c, String.format(Locale.FRANCE, "%.1f V au plus bas", l.low) + (l.low < 12 ? "   ·   " + v.title : ""), 18, level(v.level), 4, Ui.medium);
+            para(c, new java.text.SimpleDateFormat("d MMM HH:mm", Locale.FRANCE).format(new java.util.Date(l.time)) + String.format(Locale.FRANCE, "   ·   %.1f V avant   ·   %.1f s", l.before, l.sec)
+                    + (l.water > -41 ? "   ·   eau " + l.water + " °C" : ""), 17, Ui.TEXT_2, 3, Ui.regular);
+            if (a.size() > 1) {
+                int n = Math.min(60, a.size());
+                float[] x = new float[n], y = new float[n];
+                for (int i = 0; i < n; i++) { x[i] = i; y[i] = a.get(a.size() - n + i).low; }
+                Curve k = new Curve(m);
+                k.plain = true;
+                k.low = 6;
+                k.add(x, y, Ui.ACCENT, "%.1f");
+                LinearLayout.LayoutParams kl = new LinearLayout.LayoutParams(-1, Ui.u(130));
+                kl.topMargin = Ui.u(10);
+                c.addView(k, kl);
+            }
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = Ui.u(12);
+        to.addView(c, lp);
     }
 
     private static final int[] FOR = { 4000, 12000, 6000, 6000 };
