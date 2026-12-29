@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Affichage au compteur W203</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#101214;color:#e8eaed;font:16px/1.45 system-ui,"Segoe UI",sans-serif}
+main{max-width:900px;margin:auto;padding:20px}
+h1{font-size:20px;margin:0 0 14px}
+button{font:inherit;font-weight:600;padding:12px 18px;border:0;border-radius:8px;background:#2c3238;color:#fff;cursor:pointer}
+button:focus-visible{outline:3px solid #8ab4f8}button:disabled{opacity:.4;cursor:default}
+button.p{background:#1a73e8}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.card{background:#1a1d21;border-radius:10px;padding:18px;margin:14px 0}
+#state{font-weight:600}.ok{color:#81c995}.bad{color:#f28b82}.wait{color:#fdd663}
+#title{font-size:26px;font-weight:700;margin:4px 0}#how{font-size:19px;margin:0 0 16px;min-height:56px}
+#num,.dim{color:#9aa0a6;font-size:14px}
+pre{margin:0;height:190px;overflow:auto;font:12px/1.4 Consolas,monospace;color:#bdc1c6}
+textarea{width:100%;height:74px;background:#101214;color:#fff;border:1px solid #3c4043;border-radius:6px;padding:8px;font:inherit}
+input{font:inherit;flex:1;min-width:240px;padding:12px;background:#101214;color:#fff;border:1px solid #3c4043;border-radius:8px}
+#disp{font-size:20px;font-weight:600;margin:0 0 14px}
+</style></head><body><main>
+<h1>Affichage au compteur W203</h1>
+<div class="row"><button class="p" id="con">Connecter l'ESP32</button><button id="save" disabled>Enregistrer le fichier</button><span id="state" class="wait" role="status">Pas connecté</span></div>
+<div class="card"><div id="disp" class="dim" role="status">Affichage arrêté</div>
+<div class="row"><button class="p" id="on" disabled>Démarrer l'affichage</button><button id="off" disabled>Arrêter</button></div></div>
+<form class="card" id="f"><label for="txt">Titre</label><div class="row" style="margin-top:8px"><input id="txt" maxlength="60" value="Titre de test" autocomplete="off"></div><label for="art" style="display:block;margin-top:12px">Artiste</label><div class="row" style="margin-top:8px"><input id="art" maxlength="60" value="Artiste de test" autocomplete="off"><button id="send" disabled>Envoyer</button></div></form>
+<div class="card"><div id="mode">Disposition (gardée en mémoire par l'ESP32)</div>
+<div class="row" style="margin-top:10px"><button id="m2" disabled>A : artiste en haut, titre dessous</button><button id="m1" disabled>B : titre en haut, artiste dessous</button><button id="m3" disabled>C : deux lignes (essai)</button><button id="m4" disabled>D : quatre lignes (essai)</button><button id="m0" disabled>Titre seul</button></div>
+<div class="row" style="margin-top:12px"><button id="fm" disabled>Essayer une autre écriture pour l'artiste (C ou D)</button><span id="fmt" class="dim"></span></div></div>
+<div class="card"><div id="clk">Heure du compteur (essai, affichage démarré)</div>
+<div class="row" style="margin-top:10px"><button id="c1" disabled>Tester avec 03:33</button><button id="c2" disabled>Envoyer l'heure exacte</button><button id="c0" disabled>Ne plus envoyer</button></div></div>
+<div class="card"><div class="dim" id="cnt">0 ligne</div><pre id="log" tabindex="0" aria-label="Dernières lignes reçues"></pre></div>
+</main><script>
+const $=i=>document.getElementById(i);let L=[],tail=[],port=null,saved=true,lastS=0,dirty=false,can=false,on=false,radioFw=false;
+const now=()=>new Date().toISOString();
+function add(l){L.push(l);tail.push(l);if(tail.length>200)tail.shift();saved=false;dirty=true}
+function st(t,c){$('state').textContent=t;$('state').className=c}
+function disp(t,c){if($('disp').textContent!==t)$('disp').textContent=t;$('disp').className=c}
+function ui(){const c=!!port;$('con').disabled=c;$('on').disabled=!c||!radioFw||!can||on;$('off').disabled=!c;$('send').disabled=!c;for(const i of['m0','m1','m2','m3','m4','fm'])$(i).disabled=!c;for(const i of['c0','c1','c2'])$(i).disabled=!c||!on;$('save').disabled=!L.length}
+setInterval(()=>{if(dirty){dirty=false;$('log').textContent=tail.join('\n');$('log').scrollTop=1e9;$('cnt').textContent=L.length+' lignes'}
+ if(port&&Date.now()-lastS>4000){can=false;st("Connecté, mais l'ESP32 n'envoie rien. Appuyer sur RST.","bad")}ui()},300);
+async function tx(s){if(!port)return;add(`# ${now()} ENVOI ${s}`);const w=port.writable.getWriter();try{await w.write(new TextEncoder().encode(s+'\n'))}catch(e){st("Envoi impossible, vérifier l'USB","bad")}finally{w.releaseLock()}}
+function line(l){l=l.trim();if(!l)return;add(l);
+ const g=k=>(l.match(new RegExp(k+'=(\\w+)'))||[])[1];
+ if(l.startsWith('S:')){lastS=Date.now();can=g('can')==='1';
+  if(can)st(`Bus entendu : ${g('fps')} trames/s`,'ok');else st("Aucun signal CAN : mettre le contact","wait")}
+ else if(l.startsWith('R:')){radioFw=true;const w=on;on=g('on')==='1';
+  if(on){const ok=+g('ok'),nok=+g('nok'),t=l.slice(l.indexOf('txt=')+4);
+   if(ok>1)disp(`Le compteur accepte : « ${t} » (${ok} réponses${nok?', '+nok+' refus':''}${g('boite')==='1'?`, boîte CAN branchée : ${g('bloque')??'?'} AUDIO OFF bloqués, ${g('passe')??'?'} passés`:''})`,'ok');else disp("Envoi en cours, pas encore de réponse du compteur…",'wait')}
+  else if(w)disp("Affichage arrêté",'dim')}
+ else if(/^I:(refuse|ERREUR|affichage arrete)/.test(l)){on=false;disp(l.slice(2),'bad')}
+}
+const both=async()=>{await tx('T:'+$('txt').value);await tx('A:'+$('art').value)};
+$('on').onclick=async()=>{await both();await tx('R1')};
+$('off').onclick=()=>tx('R0');
+$('f').onsubmit=e=>{e.preventDefault();both()};
+$('con').onclick=async()=>{if(!('serial' in navigator)){st("Ouvrir cette page dans Chrome ou Edge","bad");return}
+ let p;try{p=await navigator.serial.requestPort();await p.open({baudRate:115200,bufferSize:65536})}catch(e){if(e.name!=='NotFoundError')st("Port occupé ou refusé. Fermer les autres pages (enregistreur, esptool-js), puis réessayer.","bad");return}
+ port=p;lastS=Date.now();st("Connecté, en attente de l'ESP32…","wait");add(`# ${now()} CONNEXION`);ui();
+ try{await p.setSignals({dataTerminalReady:false,requestToSend:false})}catch(e){}
+ const d=new TextDecoder();let b='';
+ try{while(p.readable){const r=p.readable.getReader();try{for(;;){const{value,done}=await r.read();if(done)break;b+=d.decode(value,{stream:true});const a=b.split('\n');b=a.pop();a.forEach(line)}}catch(e){if(e.name==='NetworkError')break}finally{r.releaseLock()}}}catch(e){}
+ port=null;can=on=false;try{await p.close()}catch(e){}add(`# ${now()} DECONNEXION`);st("Déconnecté. Rebrancher puis reconnecter.","bad");disp("Affichage arrêté",'dim');ui()};
+const utc=d=>d.toISOString().slice(0,19).replace('T',' ');
+for(const k of[0,1,2,3,4])$('m'+k).onclick=()=>{tx('M'+k);$('mode').textContent='Disposition demandée : '+$('m'+k).textContent};
+const FM=['10','11','12','14','18','30','50','90'];let fi=0;$('fm').onclick=()=>{fi=(fi+1)%FM.length;tx('P'+FM[fi]);$('fmt').textContent=`Écriture ${fi+1} sur ${FM.length}`};
+$('c1').onclick=()=>{tx('C:'+utc(new Date()).slice(0,11)+'03:33:00');$('clk').textContent="Envoi de 03:33. Observer l'heure au compteur pendant 30 s : 03:33, 04:33 ou aucun changement ?"};
+$('c2').onclick=()=>{tx('C:'+utc(new Date()));$('clk').textContent="Envoi de l'heure exacte (UTC). Un décalage d'une heure au compteur correspond à un réglage de fuseau."};
+$('c0').onclick=()=>{tx('C:');$('clk').textContent='Heure du compteur (essai, affichage démarré)'};
+$('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([L.join('\n')+'\n'],{type:'text/plain'}));
+ a.download='affichage-w203-'+now().slice(0,19).replace(/[:T]/g,'-')+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);saved=true};
+window.onbeforeunload=e=>{if(!saved)e.preventDefault()};ui();
+</script></body></html>

@@ -1,0 +1,28 @@
+# cle de signature
+*.keystore
+*.jks
+# construit ou telecharge
+out/
+target/
+nyx/libs/
+nyx/tools/framework-34.apk
+*.apk
+*.bin
+!nyx/assets/car/*.bin
+__pycache__/
+*.pyc
+# modeles 3D : non publies, sauf licence qui l'autorise
+*.obj
+*.npz
+*.blend
+*.3ds
+*.fbx
+# donnees de la voiture et du telephone
+*.log
+*.tgz
+can-w203-*.txt
+affichage-w203-*.txt
+nyx-valise-*.txt
+nyx-can-*.txt
+kombi-map.json
+livi-auto.json

@@ -1,0 +1,3 @@
+earth.map: ground, NASA Earth Observatory, Blue Marble Next Generation (public domain); lights of the towns worked out from the
+places and populations of GeoNames (geonames.org, CC BY 4.0).
+body.map: the 3D car of Nyx.

@@ -1,0 +1,25 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>dev.noir.launcher</groupId><artifactId>nyx-tests</artifactId><version>1</version>
+  <properties>
+    <maven.compiler.source>17</maven.compiler.source><maven.compiler.target>17</maven.compiler.target>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+  <dependencies>
+    <!-- fait par run.sh -->
+    <dependency><groupId>dev.noir.launcher</groupId><artifactId>nyx</artifactId><version>1</version><scope>system</scope><systemPath>${project.basedir}/target/nyx.jar</systemPath></dependency>
+    <dependency><groupId>org.robolectric</groupId><artifactId>android-all</artifactId><version>14-robolectric-10818077</version><scope>provided</scope></dependency>
+    <dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version><scope>test</scope></dependency>
+    <dependency><groupId>org.robolectric</groupId><artifactId>robolectric</artifactId><version>4.14.1</version><scope>test</scope>
+      <!-- androidx.test n'existe qu'en .aar, que Maven ne lit pas : tests/stubs les remplace -->
+      <exclusions><exclusion><groupId>androidx.test</groupId><artifactId>monitor</artifactId></exclusion><exclusion><groupId>androidx.test.espresso</groupId><artifactId>espresso-idling-resource</artifactId></exclusion></exclusions></dependency>
+    <dependency><groupId>dev.noir.launcher</groupId><artifactId>stubs</artifactId><version>1</version><scope>system</scope><systemPath>${project.basedir}/target/stubs.jar</systemPath></dependency>
+  </dependencies>
+  <build>
+    <testSourceDirectory>java</testSourceDirectory>
+    <testResources><testResource><directory>resources</directory></testResource></testResources>
+    <plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version>
+      <configuration><argLine>-Xmx2g</argLine><forkCount>3</forkCount><reuseForks>false</reuseForks>
+        <includes><include>**/*Test.java</include></includes></configuration></plugin></plugins>
+  </build>
+</project>

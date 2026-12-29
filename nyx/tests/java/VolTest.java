@@ -1,0 +1,17 @@
+package dev.noir.launcher;
+import android.content.*; import android.graphics.*; import android.os.*; import android.view.*; import java.io.*; import java.time.Duration; import org.junit.Test; import org.junit.runner.RunWith; import org.robolectric.*; import org.robolectric.annotation.*; import org.robolectric.shadows.ShadowSystemProperties; import static org.junit.Assert.*; import static org.robolectric.Shadows.shadowOf;
+@RunWith(RobolectricTestRunner.class) @Config(sdk = 34, qualifiers = "w1280dp-h720dp-land-mdpi") @GraphicsMode(GraphicsMode.Mode.NATIVE)
+public class VolTest {
+  static String get(String k){ return Backcar.get(k); }
+  // a "setprop" on the path writes a file: the property is copied back from it between two checks
+  static int asked() throws Exception { File f=new File("target/shots/prop"); if(!f.exists()) return -1; String s=new String(java.nio.file.Files.readAllBytes(f.toPath())).trim(); f.delete(); assertTrue(s,s.startsWith("persist.sys.main_volume ")); ShadowSystemProperties.override("persist.sys.main_volume",s.split(" ")[1]); return Integer.parseInt(s.split(" ")[1]); }
+  @Test public void rules(){ assertEquals(5,StartVolume.wanted(1,5,6,0,true)); assertEquals(1,StartVolume.wanted(1,0,6,0,true)); assertEquals(-1,StartVolume.wanted(1,0,6,0,false)); assertEquals(-1,StartVolume.wanted(1,-1,6,0,true)); assertEquals(12,StartVolume.wanted(1,25,6,12,true)); assertEquals(25,StartVolume.wanted(1,25,6,0,true)); assertEquals(6,StartVolume.wanted(2,25,6,12,false)); assertEquals(-1,StartVolume.wanted(0,5,6,0,true)); }
+  @Test public void flow() throws Exception { new File("target/shots/prop").delete(); SharedPreferences p=RuntimeEnvironment.getApplication().getSharedPreferences("v",0); StartVolume.prefs=p;
+    ShadowSystemProperties.override("persist.sys.main_volume","12"); ShadowSystemProperties.override("sys.media.vol","4"); ShadowSystemProperties.override("sys.qf.is.acc.on","true");
+    StartVolume.check(); assertEquals(-1,asked()); StartVolume.check(); assertEquals(4,asked()); assertEquals(12,p.getInt("startVolWas",-1)); StartVolume.check(); assertEquals(-1,asked());
+    ShadowSystemProperties.override("sys.qf.is.acc.on","false"); ShadowSystemProperties.override("sys.media.vol","0"); StartVolume.check(); StartVolume.check(); assertEquals(-1,asked());
+    ShadowSystemProperties.override("sys.qf.is.acc.on","true"); ShadowSystemProperties.override("sys.media.vol","9"); StartVolume.check(); ShadowSystemProperties.override("sys.media.vol","10"); StartVolume.check(); assertEquals(-1,asked()); StartVolume.check(); assertEquals(10,asked());
+    p.edit().putInt("startVol",0).commit(); StartVolume.check(); assertEquals(12,asked()); StartVolume.check(); assertFalse(p.contains("startVolWas")); }
+  @Test public void page() throws Exception { RuntimeEnvironment.getApplication().getSharedPreferences("noir",0).edit().putBoolean("intro",false).commit(); MainActivity a=Robolectric.buildActivity(MainActivity.class).setup().visible().get(); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2));
+    a.showSettings(true); StartVolume.refused=false; a.openPage("Système"); shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1)); Bitmap b=Bitmap.createBitmap(1280,720,Bitmap.Config.ARGB_8888); a.getWindow().getDecorView().draw(new Canvas(b)); try(OutputStream o=new FileOutputStream("target/shots/vol.png")){b.compress(Bitmap.CompressFormat.PNG,100,o);} StartVolume.refused=true; a.fillSettings(); a.prefs.edit().putInt("startVol",2).commit(); a.fillSettings(); }
+}

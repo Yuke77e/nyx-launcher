@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Enregistreur CAN W203</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#101214;color:#e8eaed;font:16px/1.45 system-ui,"Segoe UI",sans-serif}
+main{max-width:900px;margin:auto;padding:20px}
+h1{font-size:20px;margin:0 0 14px}
+button{font:inherit;font-weight:600;padding:12px 18px;border:0;border-radius:8px;background:#2c3238;color:#fff;cursor:pointer}
+button:focus-visible{outline:3px solid #8ab4f8}button:disabled{opacity:.4;cursor:default}
+button.p{background:#1a73e8}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.card{background:#1a1d21;border-radius:10px;padding:18px;margin:14px 0}
+#state{font-weight:600}.ok{color:#81c995}.bad{color:#f28b82}.wait{color:#fdd663}
+#title{font-size:26px;font-weight:700;margin:4px 0}#how{font-size:19px;margin:0 0 16px;min-height:56px}
+#num,.dim{color:#9aa0a6;font-size:14px}
+pre{margin:0;height:190px;overflow:auto;font:12px/1.4 Consolas,monospace;color:#bdc1c6}
+textarea{width:100%;height:74px;background:#101214;color:#fff;border:1px solid #3c4043;border-radius:6px;padding:8px;font:inherit}
+</style></head><body><main>
+<h1>Enregistreur CAN W203</h1>
+<div class="row"><button class="p" id="con">Connecter l'ESP32</button><button id="save" disabled>Enregistrer le fichier</button><span id="state" class="wait" role="status">Pas connecté</span></div>
+<div class="card"><div id="num"></div><div id="title"></div><p id="how"></p>
+<div class="row"><button class="p" id="go" disabled>Commencer cet essai</button><button id="skip" disabled>Passer</button><button id="back" disabled>Refaire le précédent</button></div></div>
+<div class="card"><label for="notes">Notes : température extérieure affichée, carburant, kilométrage, anomalies constatées</label><textarea id="notes"></textarea></div>
+<div class="card"><div class="dim" id="cnt">0 ligne</div><pre id="log" tabindex="0" aria-label="Dernières lignes reçues"></pre></div>
+</main><script>
+const T=[
+["Repos","Contact mis, moteur arrêté. Ne toucher à aucune commande pendant 10 secondes."],
+["Clignotant gauche","Activer 5 secondes, puis couper."],
+["Clignotant droit","Activer 5 secondes, puis couper."],
+["Veilleuses","Allumer 3 secondes, puis éteindre."],
+["Feux de croisement","Allumer 3 secondes. Les laisser allumés pour la suite."],
+["Plein phare","Activer 3 secondes, puis revenir en croisement."],
+["Appel de phares","Effectuer 2 appels."],
+["Antibrouillards avant","Allumer 3 secondes. Les laisser allumés pour la suite."],
+["Antibrouillard arrière","Allumer 3 secondes, puis éteindre tous les feux."],
+["Frein","Appuyer 3 fois franchement sur la pédale."],
+["Marche arrière","Pied sur le frein, frein à main serré. Engager 5 secondes, puis revenir au point mort ou sur P."],
+["Bouton d'essuyage, 1er cran","Appuyer légèrement 2 fois sur le bout du commodo. Un balayage à chaque appui."],
+["Essuie-glaces, vitesse 1","Activer 10 secondes, puis arrêter."],
+["Essuie-glaces en automatique","Position I du commodo, 5 secondes, puis arrêter."],
+["Lave-glace avant, 2e cran","Enfoncer complètement le bouton et maintenir 3 secondes, 2 fois."],
+["Essuie-glace arrière","Activer 10 secondes, puis arrêter."],
+["Lave-glace arrière","Maintenir 3 secondes."],
+["Porte conducteur","Ouvrir, attendre 2 secondes, fermer."],
+["Coffre","Ouvrir, attendre 2 secondes, fermer."],
+["Boutons du volant","Page suivante 3 fois, page précédente 3 fois, puis + et -."],
+["Capteur de lumière","Couvrir le haut du pare-brise derrière le rétroviseur avec un chiffon pendant 15 secondes, puis découvrir."],
+["Aide au stationnement","Moteur ÉTEINT, contact mis, frein à main serré. Placer un carton à environ 50 cm du pare-chocs arrière, remonter en voiture, puis engager la marche arrière 10 secondes. Retirer ensuite l'obstacle."],
+["Moteur tournant","EN EXTÉRIEUR ou garage grand ouvert. Démarrer, puis ne toucher à aucune commande pendant 10 secondes."],
+["Lunette chauffante","Allumer 5 secondes, puis éteindre."],
+["Volant à gauche","Roues droites, tourner lentement à fond à gauche, maintenir 3 secondes, revenir au centre."],
+["Volant à droite","Roues droites, tourner lentement à fond à droite, maintenir 3 secondes, revenir au centre."],
+["Compte-tours","Au point mort, monter à environ 2000 tr/min pendant 3 secondes, puis relâcher."]
+];
+const $=i=>document.getElementById(i);let L=[],tail=[],i=0,run=false,port=null,saved=true,lastS=0,dirty=false;
+const now=()=>new Date().toISOString();
+function add(l){L.push(l);tail.push(l);if(tail.length>200)tail.shift();saved=false;dirty=true}
+setInterval(()=>{if(dirty){dirty=false;$('log').textContent=tail.join('\n');$('log').scrollTop=1e9;$('cnt').textContent=L.length+' lignes'}
+ if(port&&Date.now()-lastS>4000)st("Connecté, mais l'ESP32 n'envoie rien. Appuyer sur RST.","bad")},300);
+function st(t,c){if($('state').textContent!==t){$('state').textContent=t}$('state').className=c}
+function show(){const d=i>=T.length;$('num').textContent=d?'Terminé':`Essai ${i+1} sur ${T.length}`;
+ $('title').textContent=d?'Tous les essais sont terminés':T[i][0];$('how').textContent=d?'Compléter les notes, puis cliquer sur « Enregistrer le fichier ».':T[i][1];
+ $('go').textContent=run?'Essai terminé, suivant':'Commencer cet essai';const c=!!port;$('go').disabled=d||!c;$('skip').disabled=d||!c||run;$('back').disabled=!c||run||i===0;$('save').disabled=!L.length}
+function mark(k,x=''){add(`# ${now()} ${k} ${i+1} ${T[i]?T[i][0]:''} ${x}`.trim())}
+$('go').onclick=()=>{if(!run){mark('DEBUT');run=true}else{mark('FIN');run=false;i++}show()};
+$('skip').onclick=()=>{mark('PASSE');i++;show()};$('back').onclick=()=>{i--;mark('REFAIT');show()};
+function line(l){l=l.trim();if(!l)return;add(l);if(l.startsWith('S:')){lastS=Date.now();
+ const g=k=>(l.match(new RegExp(k+'=(\\w+)'))||[])[1];
+ if(g('can')==='1')st(`Bus entendu : ${g('fps')} trames/s`+(+g('perdu')?`, ${g('perdu')} perdues`:''),'ok');
+ else if(+g('err')>0)st("Signal présent mais illisible (err="+g('err')+"). Débrancher et vérifier le câblage (docs/can.md).","bad");
+ else if(g('fronts')!==undefined){const f=+g('fronts'),h=+g('haut'),d=` [fronts=${f} haut=${h} bit=${g('bit')}]`;
+  if(f<50)st((h<50?"Aucun signal, ligne bloquée à 0":"Aucun signal, ligne au repos")+d,"wait");
+  else if(h<45)st("Signal présent mais à l'envers : contact coupé, inverser CANH et CANL"+d,"bad");
+  else st("Signal présent mais illisible"+d,"bad")}
+ else st("ESP32 connecté, aucun signal CAN","wait")}
+ if(L.length===1)show()}
+$('con').onclick=async()=>{if(!('serial' in navigator)){st("Ouvrir cette page dans Chrome ou Edge","bad");return}
+ let p;try{p=await navigator.serial.requestPort();await p.open({baudRate:115200,bufferSize:65536})}catch(e){if(e.name!=='NotFoundError')st("Port occupé ou refusé. Fermer l'autre page (esptool-js), puis réessayer.","bad");return}
+ port=p;lastS=Date.now();$('con').disabled=true;st("Connecté, en attente de l'ESP32…","wait");add(`# ${now()} CONNEXION`);show();
+ try{await p.setSignals({dataTerminalReady:false,requestToSend:false})}catch(e){}
+ const d=new TextDecoder();let b='';
+ try{while(p.readable){const r=p.readable.getReader();try{for(;;){const{value,done}=await r.read();if(done)break;b+=d.decode(value,{stream:true});const a=b.split('\n');b=a.pop();a.forEach(line)}}catch(e){if(e.name==='NetworkError')break}finally{r.releaseLock()}}}catch(e){}
+ port=null;try{await p.close()}catch(e){}$('con').disabled=false;add(`# ${now()} DECONNEXION`);st("Déconnecté. Rebrancher puis reconnecter ; les données reçues sont conservées.","bad");show()};
+$('save').onclick=()=>{const t='# NOTES '+$('notes').value.replace(/\n/g,' | ')+'\n'+L.join('\n')+'\n';const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([t],{type:'text/plain'}));a.download='can-w203-'+now().slice(0,19).replace(/[:T]/g,'-')+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);saved=true};
+window.onbeforeunload=e=>{if(!saved)e.preventDefault()};show();
+</script></body></html>
