@@ -7,7 +7,7 @@
 Usage : kombi.py            en arriere-plan, journal /data/local/tmp/kombi.log
         kombi.py -f         au premier plan
         kombi.py --flash f  met a jour le programme de l'ESP32 (firmware v10 ou plus), sans le debrancher
-        kombi.py --essai nav|audio|radar|ecoute|tout|stop  essais, voiture a l'arret (firmware v16 ou plus)
+        kombi.py --essai nav|bas|rue|tel|audio|radar|ecoute|tout|stop  essais, voiture a l'arret (firmware v16 ou plus)
         kombi.py --install  se lance aussi a chaque demarrage (ajoute une ligne a boot.sh)
 """
 import glob, hashlib, json, os, queue, re, select, signal, socket, ssl, struct, sys, termios, threading, time, unicodedata
@@ -34,6 +34,7 @@ class Car:
     def on(self, key):
         """Etat d'une commande, avec le reglage appris s'il y en a un. None : pas encore recu."""
         m = self.learned.get(key)
+        if key == 'br' and (not m or m[0] == 0x003) and self.f.get(0x003, b'\0')[0] & 3 == 3: return 0      # 3 = pas d'information (contact coupe, vu sur la voiture), pas un appui
         if m: return on_bit(self.f, m)
         if key == 'rev':
             g = self.gear() if 0x003 in self.f else None
@@ -342,6 +343,7 @@ def table():
      ('Confort', [
       ('int', 'Dedans', 0x014, 8, 8, (.25, 0, ' \u00b0C', 1)), ('comp', 'Compresseur de clim', 0x00A, 17, 1, ('Arr\u00eat', 'Marche')), ('compk', 'Compresseur, commande', 0x030, 24, 8, pc), ('compn', 'Compresseur, couple', 0x030, 16, 8, (1, 0, ' Nm', 0)),
       ('blow', 'Ventilation', 0x030, 40, 8, pc), ('recirc', 'Air recycl\u00e9', 0x030, 48, 1, yn), ('eco', 'Clim coup\u00e9e (EC)', 0x030, 1, 1, yn), ('rest', 'Chaleur r\u00e9siduelle', 0x030, 6, 1, yn),
+      ('heat', 'Chauffage demand\u00e9', 0x0F1, 0, 8, pc), ('boost', 'Chauffage d\u2019appoint autoris\u00e9', 0x030, 4, 1, yn), ('hold', 'Bo\u00eete : rapports tenus pour chauffer', 0x030, 49, 1, yn),
       ('rear', 'Lunette chauffante', 0x004, 12, 1, yn), ('refp', 'Pression du gaz, brut', 0x017, 8, 16, (1, 0, '', 0)),
       ('wip', 'Essuie-glaces en mouvement', 0x070, 6, 1, yn), ('wipi', 'Essuie-glaces sur auto', 0x006, 10, 1, yn), ('wip1', 'Essuie-glaces vitesse 1', 0x006, 9, 1, yn), ('wip2', 'Essuie-glaces vitesse 2', 0x006, 8, 1, yn),
       ('wash', 'Lave-glace', 0x070, 5, 1, yn), ('washlow', 'Niveau lave-glace', 0x00A, 25, 1, ('OK', 'Bas')), ('rain', 'Capteur de pluie, niveau', 0x270, 12, 4, (1, 0, '', 0)), ('horn', 'Klaxon', 0x00A, 4, 1, yn)]),
@@ -740,6 +742,31 @@ def guiding(v):
     return v.get('Navigation.Guidance.IsActive') == 'true' and 0 <= num(v.get('Navigation.Guidance.ManeuverDistance')) <= GUIDE_METRES
 
 
+def routed(v): return v.get('Navigation.Guidance.IsActive') == 'true' and num(v.get('Navigation.Guidance.ManeuverDistance')) >= 0
+
+
+def turning(v, car):
+    """Une manoeuvre a moins de 300 m, ou de 10 s a cette vitesse : la page NAV garde le nom de la rue."""
+    far = num(v.get('Navigation.Guidance.ManeuverDistance')); d = car.f.get(0x00C); kmh = d[1] if d and len(d) > 1 and d[1] < 255 else 0
+    return v.get('Navigation.Guidance.IsActive') == 'true' and 0 <= far <= max(300, kmh / .36)
+
+
+class Song:
+    """Musique en cours sur la page NAV sans guidage : deux lignes au plus, page par page."""
+    EVERY = 4
+    def __init__(self): self.key = self.wait = None; self.since = self.at = 0
+
+    def text(self, v, now):
+        k = tuple(v.get('Media.Played.' + x, '').strip() for x in ('Track', 'Artist'))
+        if k != self.wait: self.wait, self.since = k, now
+        if k != self.key and now - self.since >= 1: self.key, self.at = k, now      # entre deux chansons, CarPlay donne le titre puis l'artiste
+        if not self.key or not self.key[0]: return None
+        title, artist = self.key; artist = '' if artist in title else artist
+        l = [title + ' ' + artist] if len(rows(title)) == len(rows(artist)) == 1 and rows(title + ' ' + artist) == rows(title) + rows(artist) else sheets(title) + sheets(artist)
+        l = [x for x in l if x.strip()]                                             # titre et artiste ensemble si le compteur coupe juste entre les deux
+        return l[int((now - self.at) / self.EVERY) % len(l)] if l else None
+
+
 class Screen:
     """Choisit le texte. L'ESP32 fait defiler ; un texte qui change sans cesse ne defilerait jamais,
     donc distance et consigne passent l'une apres l'autre."""
@@ -810,6 +837,197 @@ class Idle:
             v = [x for x in (self.value(k, car, now) for k in self.keys) if x]
             self.at, self.now = now, (v + ['', ''])[:2] if v else (IDLE, '')
         return tuple(self.now)
+
+
+class Phone:
+    """Notifications de l'iPhone (ESP32, firmware v19, lignes N: et B:) vers le compteur. Rien n'est ecrit nulle part, ni journal ni fichier :
+    seuls les reglages et les applis choisies sont gardes (kombi-tel). Le texte d'un message n'apparait qu'a l'arret, sauf choix contraire.
+    tel on | off | relier | oublier | etat | essai ; tel regle appels|manques|agenda|nav|musique 0|1, arret|roule texte|nom|non, sec 4..15, page audio|tel|deux ; tel appli <id> 0|1"""
+    APPS = {'com.apple.MobileSMS': 'Message', 'net.whatsapp.WhatsApp': 'WhatsApp', 'net.whatsapp.WhatsAppSMB': 'WhatsApp Business', 'com.facebook.Messenger': 'Messenger', 'ph.telegra.Telegraph': 'Telegram',
+            'org.whispersystems.signal': 'Signal', 'com.burbn.instagram': 'Instagram', 'com.toyopagroup.picaboo': 'Snapchat', 'com.hammerandchisel.discord': 'Discord', 'com.apple.mobilemail': 'Mail', 'com.google.Gmail': 'Gmail',
+            'com.apple.facetime': 'FaceTime', 'com.apple.mobilecal': 'Calendrier', 'com.apple.reminders': 'Rappels'}
+    FIRST = ('com.apple.MobileSMS', 'net.whatsapp.WhatsApp')           # celles qui passent d'office
+    CALL, ACTIVE, MISSED, AGENDA = 1, 12, 2, 5
+    BASE = {'appels': 1, 'manques': 1, 'agenda': 1, 'arret': 'texte', 'roule': 'nom', 'sec': 6, 'page': 'deux', 'nav': 0, 'musique': 1}      # nav : a la place du nom de la rue ; coupe d'office ; musique : titre et notifications sur la page NAV quand il n'y a pas de guidage
+
+    def __init__(self, say):
+        self.say, self.path = say, os.path.join(D, 'kombi-tel')
+        self.set, self.apps, self.seen = dict(self.BASE), {}, []
+        try:
+            j = json.load(open(self.path)); self.apps = {str(k): int(bool(v)) for k, v in j['applis'].items()}
+            for k, v in j['regle'].items(): self.rule(k, str(v))
+        except FileNotFoundError: pass
+        except (ValueError, KeyError, TypeError, AttributeError) as e: log('reglages du telephone illisibles :', type(e).__name__)
+        self.told = None; self.reset()
+
+    def reset(self):
+        """ESP32 (re)branche ou iPhone parti : on oublie tout ce qui etait a montrer."""
+        self.call, self.wait, self.now, self.part, self.state, self.stop_at = None, [], None, '', {}, None
+        self.told_nav = self.nav_end = None         # page NAV : notification deja montree, fin de celle qui l'est
+        self.last = None                # la page TEL garde la derniere notification, en memoire seulement, jusqu'a ce qu'elle soit lue
+
+    def rule(self, k, v):
+        if k in ('appels', 'manques', 'agenda', 'nav', 'musique') and v in ('0', '1'): self.set[k] = int(v)
+        elif k in ('arret', 'roule') and v in ('texte', 'nom', 'non'): self.set[k] = v
+        elif k == 'page' and v in ('audio', 'tel', 'deux'): self.set[k] = v
+        elif k == 'sec' and v.isdigit() and 4 <= int(v) <= 15: self.set[k] = int(v)
+        else: return False
+        return True
+
+    def save(self):
+        try:
+            with open(self.path + '.new', 'w') as f: json.dump({'regle': self.set, 'applis': self.apps}, f)
+            os.replace(self.path + '.new', self.path)
+        except OSError as e: log('reglages du telephone non gardes :', e)
+
+    def allowed(self, app): return bool(self.apps.get(app, app in self.FIRST))
+
+    def name(self, app): return self.APPS.get(app) or app.split('.')[-1][:20] or 'Message'
+
+    def command(self, words, esp=None):
+        w = words.split()
+        if len(w) < 2 or w[0] != 'tel': return
+        go = {'on': 'B:1', 'off': 'B:0', 'relier': 'B:r', 'oublier': 'B:o'}.get(w[1])
+        if go:
+            if esp: esp.send(go)
+            if w[1] == 'off': self.call, self.wait, self.now, self.last = None, [], None, None
+        elif w[1] == 'regle' and len(w) == 4:
+            if self.rule(w[2], w[3]): self.save()
+        elif w[1] == 'appli' and len(w) == 4 and w[3] in '01' and re.fullmatch(r'[\w.-]{3,100}', w[2]): self.apps[w[2]] = int(w[3]); self.save()
+        elif w[1] == 'essai' and esp:
+            t = time.monotonic(); self.wait = []; self.now = self.last = None
+            self.call = {'uid': -1, 'cat': self.CALL, 'who': 'Marie Dupont', 'until': t + 8, 'from': t}
+            self.wait.append({'uid': -2, 'who': 'Marie Dupont', 'what': 'Message', 'text': 'Ceci est un essai, je pars dans dix minutes', 'at': t + 8})
+            self.last = dict(self.wait[0], end=t + 30)
+        self.told = None
+
+    def tick(self, now):
+        if self.call and now >= self.call['until']: self.call = None
+        ids = list(dict.fromkeys(list(self.FIRST) + list(self.apps) + self.seen))
+        o = {'t': 'tel', 'fw': int(bool(self.state)), 'on': self.state.get('on', 0), 'lien': self.state.get('lien', 0), 'paires': self.state.get('paires', 0), 'fen': int(self.state.get('fen', 0) > 0),
+             'bat': self.state.get('bat', -1), **self.set, 'applis': [[i, self.name(i), int(self.allowed(i))] for i in ids]}
+        if o != self.told: self.told = o; self.say(o)
+
+    def line(self, l, now):
+        if l.startswith('B:'):
+            was = self.state.get('lien')
+            self.state = {k: int(v) for k, v in re.findall(r'(\w+)=(-?\d+)', l)}
+            n = self.state.get('lien')
+            if n != was: log('iPhone :', {0: 'pas de lien', 1: 'connexion', 2: 'relie, notifications pas encore autorisees', 3: 'relie'}.get(n, n))
+            if was == 3 and n != 3: self.call, self.wait, self.last = None, [], None
+        elif l.startswith('N:<'): self.part = (self.part + l[3:])[-1200:]
+        elif l.startswith('N:>'):
+            t, self.part = self.part, ''; n, _, end = l[3:].partition(':')
+            if n.isdigit() and len(t + end) == int(n): self.event(t + end, now)
+        elif l.startswith('N:-'):
+            w = l[3:].split(); self.part = ''
+            try: uid = int(w[0], 16)
+            except (ValueError, IndexError): return
+            if self.call and self.call['uid'] == uid: self.call = None
+            self.wait = [m for m in self.wait if m['uid'] != uid]
+            if self.now and self.now['uid'] == uid: self.now = None
+            if self.last and self.last['uid'] == uid: self.last = None
+
+    def event(self, t, now):
+        w = t.split()
+        if len(w) != 8 or w[0] != '+': return
+        try: uid, cat = int(w[1], 16), int(w[2]); app, who, sub, text = ('' if x == '-' else bytes.fromhex(x).decode('utf-8', 'ignore') for x in w[4:])
+        except ValueError: return
+        who = re.sub(r'[\u2000-\u200f\u2028-\u202f\u2066-\u2069\ufeff]', ' ', who).strip()        # iOS entoure les numeros de marques invisibles
+        if cat in (self.CALL, self.ACTIVE):
+            if self.set['appels']: self.call = {'uid': uid, 'cat': cat, 'who': who or 'Inconnu', 'until': now + (90 if cat == self.CALL else 14400), 'from': now}
+            return
+        if cat == self.MISSED:
+            if self.set['manques']: self.add(uid, who or 'Inconnu', 'Appel manque', '', now)
+            return
+        if cat == self.AGENDA or app in ('com.apple.mobilecal', 'com.apple.reminders'):
+            if self.set['agenda']: self.add(uid, who or text, self.name(app) if app else 'Calendrier', '', now)
+            return
+        if not re.fullmatch(r'[\w.-]{3,100}', app): return
+        if app not in self.seen and app not in self.apps: self.seen = (self.seen + [app])[-20:]
+        if self.allowed(app): self.add(uid, who or self.name(app), self.name(app), text, now)
+
+    def add(self, uid, who, what, text, now):
+        m = {'uid': uid, 'who': who, 'what': what, 'text': text, 'at': now}
+        self.wait = (self.wait + [m])[-5:]; self.last = dict(m, end=now + 1800)
+
+    def still(self, car, now):
+        d = car.f.get(0x00C); v = d[1] if d and len(d) > 1 else 255
+        if v: self.stop_at = None
+        elif self.stop_at is None: self.stop_at = now
+        return self.stop_at is not None and now - self.stop_at >= 1.5
+
+    def page(self, car, now):
+        """Les deux zones de la page TEL, ou None si elle est a laisser vide. Vu sur la voiture : le compteur montre les deux premiers
+        textes, centres, et coupe chacun sur deux lignes entre les mots ; les textes 3 et 4 n'apparaissent pas."""
+        if self.set['page'] == 'audio' or not self.state.get('on') and not self.call and not self.last: return None
+        if self.last and now >= self.last['end']: self.last = None
+        how = self.set['arret' if self.still(car, now) else 'roule']
+        if self.call:
+            n = int(now - self.call['from']) // 60
+            return short(self.call['who']), 'Appel' if self.call['cat'] == self.CALL else 'En appel' + (' %d min' % n if n else '')
+        m = self.last
+        if m and now >= m['at'] and not (how == 'non' and m['text']):
+            if how == 'texte' and plain(m['text']):
+                p = sheets(m['text']); return p[int((now - m['at']) / 3.5) % len(p)], short(m['who'])       # un texte long passe page par page
+            return short(m['who']) or m['what'], m['what']
+        b = self.state.get('bat', -1); k = self.state.get('lien', 0)
+        return 'iPhone', 'Batterie %d' % b if k == 3 and b >= 0 else 'Relie' if k == 3 else 'Absent' if k == 0 else 'Connexion'
+
+    def text(self, car, now, near=False):
+        """(titre, petite ligne) a montrer a la place de la musique, ou None. near : une manoeuvre approche, le guidage garde l'ecran."""
+        if self.set['page'] == 'tel': self.wait = []; self.now = None; return None
+        still = self.still(car, now)
+        if self.call: return None if near else (self.call['who'], 'Appel' if self.call['cat'] == self.CALL else 'En appel')
+        how = self.set['arret' if still else 'roule']
+        if self.now and now >= self.now['until']: self.now = None
+        if not self.now:
+            self.wait = [m for m in self.wait if now - m['at'] < 60]
+            if near or not self.wait or self.wait[0]['at'] > now: return None
+            m = self.now = self.wait.pop(0); n = self.set['sec']
+            if how == 'texte' and m['text']: n = min(25, max(n, 4 + .35 * max(0, len(clean(m['text'])) - 8)))        # le temps de defiler
+            m['until'] = now + n
+        m = self.now
+        if near or how == 'non' and m['text']: return None
+        if how == 'texte' and plain(m['text']): return m['text'], m['who']
+        return (m['who'], m['what']) if plain(m['who']) else (m['what'], ' ')
+
+    def road(self, car, now, near=False, free=False):
+        """Ce qui remplace un moment le nom de la rue sur la page NAV (24 caracteres : le genre et le nom, jamais le texte), ou None.
+        near : une manoeuvre approche, la rue reste ; la notification passe apres, si elle a moins d'une minute.
+        free : pas de guidage, il n'y a pas de rue a garder."""
+        c, m = self.call, self.last
+        if not (self.set['nav'] or free) or near: self.nav_end = None; return None
+        if c: key, who, what, sec = (c['uid'], c['cat']), c['who'], 'Appel' if c['cat'] == self.CALL else 'En appel', 90 if c['cat'] == self.CALL else self.set['sec']
+        elif m and now >= m['at']:
+            if m['text'] and self.set['arret' if self.still(car, now) else 'roule'] == 'non': return None
+            key, who, what, sec = (m['uid'], m['at']), m['who'], m['what'], self.set['sec']
+        else: self.nav_end = None; return None
+        if self.told_nav == key: return None
+        if not self.nav_end or self.nav_end[0] != key:
+            if not c and now - m['at'] > 60: return None
+            self.nav_end = key, now + sec
+        if now >= self.nav_end[1]: self.told_nav, self.nav_end = key, None; return None
+        who = plain(who); return what if not who or who == what else what + ' ' + who
+
+    def busy(self): return bool(self.call or self.now or self.last)
+
+
+class Keys:
+    """Boutons du volant (0x1A8, un bit chacun). Vers Nyx : B:08=1 appui court, au relachement ; B:08=2 appui long, des qu'il dure."""
+    LONG = .7
+
+    def __init__(self, send): self.send = send; self.mask, self.t0, self.told = 0, 0, False
+
+    def frame(self, i, d, now):
+        if i != 0x1A8 or not d or d[0] == self.mask: return
+        if self.mask and not self.told and now - self.t0 < self.LONG and not d[0]: self.send('B:%02X=1\n' % self.mask)
+        one = d[0] and not d[0] & d[0] - 1                  # deux boutons a la fois : aucun
+        self.told = bool(self.mask) and bool(d[0]) or not one
+        self.mask, self.t0 = d[0], now
+
+    def tick(self, now):
+        if self.mask and not self.told and now - self.t0 >= self.LONG: self.told = True; self.send('B:%02X=2\n' % self.mask)
 
 
 class Crank:
@@ -938,11 +1156,11 @@ def pieces(t):
     return 'D:' + '|'.join(out)
 
 
-def nav(road, now='', unit=0x0B, dist=100, bar=0xD4, shape=(0x03C0,)):
+def nav(road, now='', unit=0x0B, dist=100, bar=0xD4, shape=(0x03C0,), fmt=0x10):
     """Contenu d'un message de la page NAV, sur le modele de la capture d'un GPS d'origine : route suivante, route actuelle, manoeuvre.
     unit : bit 0 = barre, bit 1 = distance, 08 = m (sinon km en dixiemes), 10 = mesures anglaises (vu : 12 miles, 16 yd, 1A ft).
     shape : 0300 | angle pour une fleche ; pour un rond-point 0100 | angle par route et 0F00 | angle pour la sortie. Angle sur 256, vers la gauche."""
-    t = [bytes([len(x) + 3, 0x10]) + x.encode('ascii', 'replace') + b'\0' for x in (road, now)]
+    t = [bytes([len(x) + 3, f]) + x.encode('ascii', 'replace') + b'\0' for x, f in ((road, 0x10), (now, fmt))]
     t.append(bytes([8 + 2 * len(shape), 0x80, unit]) + dist.to_bytes(3, 'big') + bytes([bar, len(shape)]) + b''.join(x.to_bytes(2, 'little') for x in shape))
     return 'N:' + (b'\x03' + b''.join(t)).hex()
 
@@ -961,11 +1179,11 @@ def around(exit, angle=None):
 TURNS = {1: -90, 20: -90, 2: 90, 21: 90, 4: -135, 18: -135, 26: -135, 8: 45, 23: 45, 50: 45, 53: 45, 22: -45, 49: -45, 52: -45, 13: -45, 14: 45, 47: -135, 48: 135}
 
 
-def guide(v):
-    """Ligne N: pour le compteur, d'apres le guidage de CarPlay."""
+def guide(v, name=None):
+    """Ligne N: pour le compteur, d'apres le guidage de CarPlay. name : a la place de la rue, fleche et distance restent."""
     g = lambda k: v.get('Navigation.Guidance.' + k, '').strip()
     far = num(g('ManeuverDistance'))
-    if g('IsActive') != 'true' or far < 0: return nav('PAS DE GUIDAGE', '', 0, 0, 0, (0x0380,))
+    if g('IsActive') != 'true' or far < 0: return nav(plain(name)[:36].strip() if name else 'PAS DE GUIDAGE', '', 0, 0, 0, (0x0380,))
     code, angle = int(num(g('Maneuver'))), num(g('ManeuverAngle')) if g('ManeuverAngle') else None
     if angle is not None and not -180 <= angle <= 180: angle = None
     if code in (6, 7) or 28 <= code <= 46: shape = around(code - 27 if code >= 28 else 0, angle)
@@ -974,7 +1192,49 @@ def guide(v):
     if far >= 1000: unit, dist = 0x02, min(9999, round(far / 100))
     else: unit, dist = 0x0A, round(far / (50 if far > 200 else 10)) * (50 if far > 200 else 10)
     if far <= 300: unit |= 1
-    return nav(plain(g('ManeuverRoad') or g('ManeuverText'))[:24].strip(), '', unit, dist, min(255, int(far * 255 / 300)), shape)
+    return nav(plain(name or g('ManeuverRoad') or g('ManeuverText'))[:24].strip(), '', unit, dist, min(255, int(far * 255 / 300)), shape)
+
+
+def fat(t):
+    """Largeur en pixels de l'ecriture grasse du compteur (Radio::width de l'ESP32, verifiee sur photo)."""
+    return sum(int('66676686356397766667579766'[ord(c) - 97]) if 'a' <= c <= 'z' else 3 if c in "I.,:'!" else 11 if c == 'W' else 8 if c in 'MN' else 7 if c.isupper() or c.isdigit() else 6 for c in t)
+
+
+def rows(t, wide=57):
+    """Le texte coupe comme le compteur le fait, entre les mots ; un mot trop large est coupe."""
+    out = ['']
+    for w in re.sub(r' +([,.])', r'\1', plain(t)).split():
+        while fat(w) > wide:
+            n = next(i for i in range(len(w), 0, -1) if fat(w[:i]) <= wide); n = w.rfind('-', 1, n) + 1 or n        # au trait d'union si possible
+            out.append(w[:n]); w = w[n:]
+        x = (out[-1] + ' ' + w).strip()
+        if fat(x) <= wide: out[-1] = x
+        else: out.append(w)
+    return [x for x in out if x]
+
+
+def sheets(t): l = rows(t); return [' '.join(l[i:i + 2]) for i in range(0, len(l), 2)] or [' ']
+
+
+def short(t): return sheets(t)[0]
+
+
+def tel(*rows):
+    """Contenu d'un message de la page TEL : quatre lignes, comme le telephone d'origine (PHONE, OFF, vide, vide)."""
+    t = [plain(x)[:22] for x in (rows + ('',) * 4)[:4]]
+    while sum(map(len, t)) > 44: k = max(range(4), key=lambda i: len(t[i])); t[k] = t[k][:-1]
+    return 'Y:' + (b'\x04' + b''.join(bytes([len(x) + 2, 0x10]) + x.encode('ascii') for x in t)).hex()
+
+
+def under(t): return nav(t, '', 0x0A, 650, 0, (0x03C0,)).replace('3f', 'a0') if '\xa0' in t else nav(t, '', 0x0A, 650, 0, (0x03C0,))
+
+
+def page(n, init, fields, extra=''):
+    """Essai n : page NAV avec sa mise en page (24) et ses champs : t titre, b "BAS n", e texte vide, a fleche, v manoeuvre vide, u et c les memes sans zero final."""
+    z = lambda x: bytes([len(x) + 3, 0x10]) + x.encode() + b'\0'
+    k = {'t': z('ESSAI %d' % n), 'b': z('BAS %d' % n), 'e': z(''), 'a': bytes((10, 0x80, 0x0A, 0, 2, 0x8A, 0, 1, 0xC0, 3)), 'v': bytes((8, 0x80, 0, 0, 0, 0, 0, 0)),
+         'u': bytes([9, 0x10]) + b'ESSAI%2d' % n, 'c': bytes([8, 0x10]) + b'BAS %2d' % n}
+    return 'Q:%s\nN:%s' % (init, (bytes([len(fields)]) + b''.join(k[x] for x in fields)).hex()) + ('\nZ:' + extra if extra else '')
 
 
 TRIALS = {      # (duree, message a l'ecran du PC, lignes pour l'ESP32)
@@ -983,6 +1243,23 @@ TRIALS = {      # (duree, message a l'ecran du PC, lignes pour l'ESP32)
               ('RUE DE LA REPUBLIQUE',), ('AVENUE DU GENERAL LECLERC',))] + [(4, 'Sans guidage', guide({}))]
            + [(5, t, nav(t, '', 0x0B, 100, 0x55, s)) for t, s in (('SORTIE 3', around(3)), ('ROND A', (0x0180, 0x01C0, 0x0F20)), ('ROND B', (0x0180, 0x0120, 0x0FC0)),
               ('ROND C', (0x0180, 0x01C0, 0x0F60)), ('ROND D', (0x0180, 0x01C0, 0x0FE0)))] + [(5, 'Fin, tout droit', nav('FINI', '', 0x0B, 100, 0x55, (0x0300,)))],
+    # un texte en bas de la page NAV ? Vu sur la voiture : le deuxieme texte est accepte mais jamais dessine, les sequences ~ figent la page.
+    # Ici on change la mise en page elle-meme (Q: = 24, Z: = 28 ou 29, firmware v20)
+    'bas': [(20, 'Afficher la page NAV avec les fleches du volant (20 s)', nav('ESSAI', '', 0, 0, 0, (0x0300,)))]
+           + [(7, '%d %s' % (i + 1, m), page(i + 1, *a)) for i, (m, *a) in enumerate((
+              ('manoeuvre vide', '', 'tbv'), ('sans manoeuvre', '03000102000000000000', 'tb'), ('un seul texte', '03000101000000000000', 't'),
+              ('texte apres la fleche', '', 'tab'), ('quatre champs', '03000104000000000000', 'teab'), ('cinq champs', '03000105000000000000', 'teabb'),
+              ('ligne du haut seule', '', 'tea', '2910' + b'BAS'.hex() + '00'), ('option 60', '03600103000000000000', 'tba'), ('option 02', '03000203000000000000', 'tba'),
+              ('page comme AUDIO', '02000102000000120001000200' + '20' * 10 + '00', 'uc'), ('page comme TEL', '026001040000001500010002000300040005004e4156202000', 'uccc'),
+              ('type 01', '01000103000000000000', 'tba'), ('type 04', '04000103000000000000', 'tba')))]
+           + [(7, 'Fini', 'Q:\n' + nav('FINI', '', 0, 0, 0, (0x0300,)))],
+    # une musique sous le nom de la rue : comment forcer le passage a la ligne ? les caracteres de controle en dernier, ils peuvent figer la page
+    'rue': [(20, 'Afficher la page NAV avec les fleches du volant (20 s)', nav('ESSAI', '', 0, 0, 0, (0x0300,)))]
+           + [(6, m, under(t)) for m, t in (('1 mots simples', 'A10 Le Morceau'), ('2 espaces apres', 'A10' + ' ' * 6 + 'Le Morceau'), ('3 espaces autour', '   A10' + ' ' * 3 + 'Le Morceau'),
+              ('4 espace insecable', 'A10 Le\xa0Morceau'), ('5 retour a la ligne', 'A10\nLe Morceau'), ('6 retour chariot', 'A10\rLe Morceau'))]
+           + [(6, 'Fini', nav('FINI', '', 0, 0, 0, (0x0300,)))],
+    'tel': [(20, 'Afficher la page TEL avec les fleches du volant (20 s)', tel('NYX', 'ESSAI'))]
+           + [(6, ', '.join(a), tel(*a)) for a in (('Marie Dupont', 'Appel'), ('Message', 'Marie', 'je pars dans', 'dix minutes'), ('UN', 'DEUX', 'TROIS', 'QUATRE'), ('FINI',))],
     'audio': [(10, 'Afficher la page AUDIO', 'E:Pret')]
            + [(5, 'Alphabet %d' % (i + 1), 'H:%s\nXb101:%d' % (t, i + 1)) for i, t in enumerate(('abcdefghijk', 'lmnopqrstu', 'vwxyz01234', 'KLMNOPQR', 'STUVWXYZ', "56789.,-'/&"))]
            + [(6, t, 'E:\nH:\nT:Titre %d\n' % (i + 1) + pieces(t)) for i, t in enumerate(('Artiste', 'Nom Artiste', 'Artiste Nom Long', 'Artiste Au Nom Entier'))],
@@ -990,12 +1267,13 @@ TRIALS = {      # (duree, message a l'ecran du PC, lignes pour l'ESP32)
 
 
 class Trial:
-    def __init__(self, esp, say): self.esp, self.say, self.todo, self.until = esp, say, None, 0; self.nav, self.name, self.now, self.was, self.done = False, '', None, None, False
+    def __init__(self, esp, say): self.esp, self.say, self.todo, self.until = esp, say, None, 0; self.nav, self.name, self.now, self.was, self.done = False, '', None, None, False; self.v = 0
 
     def seen(self, line):
         """Compteurs de la page NAV, dans la ligne R: de l'ESP32."""
-        n = dict(re.findall(r'(navok|navnok|navmuet)=(\d+)', line))
-        if len(n) == 3: self.now = [int(n[k]) for k in ('navok', 'navnok', 'navmuet')]
+        k = 'tel' if self.nav == 'tel' else 'nav'; v = re.search(r',v=(\d+)', line); self.v = int(v[1]) if v else 0
+        n = dict(re.findall(k + r'(ok|nok|muet)=(\d+)', line))
+        if len(n) == 3: self.now = [int(n[x]) for x in ('ok', 'nok', 'muet')]
 
     def report(self):
         if self.nav and self.name and self.was and self.now:
@@ -1006,7 +1284,7 @@ class Trial:
 
     def end(self, why, ok):
         self.esp.send('D:'); self.done = True
-        self.todo = None; self.name = ''; self.esp.send('E:'); self.esp.send('H:'); self.say({'t': 'essai', 'm': why, 'end': 2 if ok else 1})
+        self.todo = None; self.name = ''; self.esp.send('E:'); self.esp.send('H:'); self.nav == 'nav' and self.v >= 20 and self.esp.send('Q:'); self.nav == 'tel' and self.esp.send('Y:'); self.say({'t': 'essai', 'm': why, 'end': 2 if ok else 1})
 
     def command(self, c, can):
         if not c.startswith('essai '): return
@@ -1014,8 +1292,9 @@ class Trial:
         if k == 'stop': self.end('Arrete', True)
         elif k in ('radar', 'ecoute', 'tout'): return
         elif k not in TRIALS: self.say({'t': 'essai', 'm': 'Essai inconnu', 'end': 1})
+        elif k == 'bas' and self.v < 20: self.say({'t': 'essai', 'm': "Cet essai demande la version 20 du programme de l'ESP32 (flash.sh), ou la page n'est pas encore ouverte : attendre 5 s", 'end': 1})
         elif not can: self.say({'t': 'essai', 'm': 'Le CAN est silencieux : mets le contact', 'end': 1})
-        else: self.esp.send('D:'); self.todo, self.until, self.nav, self.name = list(TRIALS[k]), 0, k == 'nav', ''
+        else: self.esp.send('D:'); self.todo, self.until, self.nav, self.name = list(TRIALS[k]), 0, {'nav': 'nav', 'bas': 'nav', 'rue': 'nav', 'tel': 'tel'}.get(k, False), ''; self.now = self.was = None
 
     def tick(self, car, now):
         if self.todo is None: return
@@ -1243,49 +1522,50 @@ class Ear:
         if now - self.said > 20: self.said = now; self.tell("   j'ecoute toujours, %d messages, %d modules" % (self.n, len([m for m in self.mods if m])))
 
 
-def session(esp, nyx, livi, learn, live, idle):
+def session(esp, nyx, livi, learn, live, idle, phone):
     hunt = Hunt(nyx.say, live)
     ear = Ear(esp, nyx.say)
     radar = Radar(esp, nyx)
     trial = Trial(esp, nyx.say); seen = None; since_t = 0; road = turn = None
-    car, screen, crank = Car(learn.map), Screen(), Crank()
-    esp.send('d')                       # redonne une fois toutes les valeurs
-    heard = time.monotonic(); two = False; on = False; can = False; shown = None
+    car, screen, crank = Car(learn.map), Screen(), Crank(); song = Song(); keys = Keys(nyx.write)
+    phone.reset(); esp.send('Y:'); esp.send('d')                       # redonne une fois toutes les valeurs
+    heard = time.monotonic(); two = False; on = False; can = False; shown = None; quiet = 0; tel_was = None
     retry_at, retry, since, hits, slips, born = 0, 2, 0, 0, 0, 0; last_push = last_text = 0
     while True:
-        for l in esp.lines(0.05 if learn.run or hunt.on or radar.on else 0.2):
+        for l in esp.lines(0.05 if learn.run or hunt.on or radar.on or keys.mask else 0.2):
             if l.startswith('F:'):
                 p = l[2:].split()
                 try:
                     i, n, d = int(p[1], 16), int(p[2]), bytes(int(x, 16) for x in p[3:])
-                    if len(d) == n: hunt.frame(i, d, car.f.get(i)); car.feed(i, d); crank.frame(i, d, car, time.monotonic()); live.frame(i, d); ear.frame(i, d)
+                    if len(d) == n: hunt.frame(i, d, car.f.get(i)); car.feed(i, d); crank.frame(i, d, car, time.monotonic()); keys.frame(i, d, time.monotonic()); i == 0x1A4 and (phone.busy() or time.monotonic() < quiet) or (live.frame(i, d), ear.frame(i, d))
                 except (ValueError, IndexError): pass
             elif l.startswith('S:'):
                 heard = time.monotonic(); was, can = can, 'can=1' in l
                 if was != can: log('CAN', 'entendu' if can else 'silencieux'); retry_at, retry = heard + 1.5, 2
-                if not can: car.f.clear()
+                if not can: car.f.clear(); keys.mask = 0
                 nyx.push(['S:can=%d' % can], True)
             elif l.startswith('R:'):
                 on = 'on=1' in l; trial.seen(l)
                 if not on: since = time.monotonic()
                 elif time.monotonic() - since > 60: retry = 2
                 n = re.search(r'chocs=(\d+)', l)
-                if n and int(n[1]) // 20 != hits // 20: log('ESP32', l[2:])
+                if n and int(n[1]) // 20 != hits // 20: log('ESP32', l[2:].split(',txt=')[0])
                 if n: hits = int(n[1])
                 n = re.search(r'passe=(\d+)', l)
-                if n and int(n[1]) > slips: log('AUDIO OFF passe :', l[2:])
+                if n and int(n[1]) > slips: log('AUDIO OFF passe :', l[2:].split(',txt=')[0])
                 if n: slips = int(n[1])
                 m = re.search(r'mode=(\d)', l)
                 if m and two != (m[1] != '0'): two = not two; shown = None
+            elif l[:2] in ('N:', 'B:'): phone.line(l, time.monotonic())
             elif l.startswith('K:'): radar.answer(l[2:])
             elif l.startswith('I:'):
                 log('ESP32', l[2:])
                 if 'demarre en ecoute' in l:
-                    shown = road = None; on = False; retry_at, retry = time.monotonic() + 2, 2
+                    shown = road = tel_was = None; on = False; retry_at, retry = time.monotonic() + 2, 2
                     if born: born = 0; nyx.say({'t': 'flash', 'm': 'Termin\u00e9 : ' + l[2:].split(' CAN')[0], 'end': 2})
                 if "erreurs d'emission" in l or 'erreur CAN' in l: retry = min(30, retry * 2)
                 if 'arrete' in l or 'refuse' in l: on = False; retry_at = time.monotonic() + retry
-        now = time.monotonic()
+        now = time.monotonic(); keys.tick(now)
         for c in nyx.commands():
             if c.startswith('flash '):
                 def tell(m, end=0): log('mise a jour :', m); nyx.say({'t': 'flash', 'm': m, 'end': end})
@@ -1295,38 +1575,45 @@ def session(esp, nyx, livi, learn, live, idle):
                 if not done: tell('\u00c9chec', 1)
                 else: born = time.monotonic()
                 heard = time.monotonic(); continue
-            idle.command(c); learn.command(c, can); live.command(c, car); trial.command(c, can); hunt.command(c, car); radar.command(c, can); ear.command(c, car, can)
+            phone.command(c, esp); idle.command(c); learn.command(c, can); live.command(c, car); trial.command(c, can); hunt.command(c, car); radar.command(c, can); ear.command(c, car, can)
         if born and now - born > 15: born = 0; nyx.say({'t': 'flash', 'm': "L'ESP32 n'a pas red\u00e9marr\u00e9 : reflashe-le par c\u00e2ble", 'end': 1})
         if not can and learn.run: learn.run = None; learn.say({'t': 'err', 'm': 'Le CAN est devenu silencieux'})
-        learn.tick(car, now); live.tick(car, now); trial.tick(car, now); hunt.tick(car, now); radar.tick(car, now, ear.on or trial.todo is not None or not on); ear.tick(now)
+        phone.tick(now); learn.tick(car, now); live.tick(car, now); trial.tick(car, now); hunt.tick(car, now); radar.tick(car, now, ear.on or trial.todo is not None or not on); ear.tick(now)
         if now - heard > 8: raise OSError("l'ESP32 ne dit plus rien")
         nyx.push(car.lines() + car.engine(now) + live.state(car) + live.fuel(car) + ([crank.line] if crank.line else []), now - last_push >= 1)
         if now - last_push >= 1: last_push = now
         if can and now - last_text >= 0.5:
             last_text = now
             t = screen.text(livi.v, now, two, idle.text(car, now))
+            p = phone.text(car, now, guiding(livi.v) and num(livi.v.get('Navigation.Guidance.ManeuverDistance')) <= 300)
+            if p: t = p if two else (' - '.join(x.strip() for x in p if x.strip()),); quiet = now + 3
             t = (clean(t[0]), clean(t[1], ' ')) if two else (clean(t),)
             if t != seen: seen = t; since_t = now
             # CarPlay donne le titre puis l'artiste, avec parfois un vide entre deux chansons : attendre que ce soit pose
-            if shown and not guiding(livi.v) and now - since_t < (3 if screen.idle else 0.9): t = shown
+            if shown and not p and quiet <= now and not guiding(livi.v) and now - since_t < (3 if screen.idle else 0.9): t = shown
             if trial.done: trial.done = False; shown = None
             if trial.todo is None and t != shown:
-                if two: esp.send('D:' if guiding(livi.v) else pieces(t[1]))   # artiste en petit sous le titre, avant le titre (firmware v14)
+                if two: esp.send('D:' if guiding(livi.v) and not p else pieces(t[1]))   # artiste en petit sous le titre, avant le titre (firmware v14)
                 for k, x in zip('TA', t): esp.send(k + ':' + x)
-                shown = t; log('compteur :', ' / '.join(t))
-            t = guide(livi.v)
+                shown = t; log('compteur :', 'telephone' if p else ' / '.join(t))
+            t = phone.page(car, now); t = tel(*t) if t else 'Y:'
+            if trial.todo is not None: tel_was = None
+            elif t != (tel_was or 'Y:'): esp.send(t); tel_was = t
+            free = bool(phone.set['musique']) and not routed(livi.v)
+            p = phone.road(car, now, turning(livi.v, car), free); t = guide(livi.v, p or (song.text(livi.v, now) if free else None))
+            if p: quiet = now + 3
             if trial.todo is not None: road = None
             elif t != road:
                 esp.send(t); road = t
                 k = tuple(livi.v.get('Navigation.Guidance.' + x, '') for x in ('Maneuver', 'ManeuverAngle', 'JunctionType', 'ManeuverRoad'))
-                if k != turn: turn = k; log('page NAV :', ' / '.join(k), t)
+                if k != turn: turn = k; log('page NAV :', ' / '.join(k), guide(livi.v))       # jamais le nom
         if can and not on and not ear.on and now >= retry_at:
             esp.send('R1'); retry_at = now + max(2, retry)
 
 
 def main():
     nyx, livi = Nyx(), Livi()
-    learn, live, none = Learn(nyx.say), Live(nyx.say), Car({}); idle = Idle()
+    learn, live, none = Learn(nyx.say), Live(nyx.say), Car({}); idle = Idle(); phone = Phone(nyx.say)
     nyx.start(); livi.start()
     told = None
     while True:
@@ -1335,17 +1622,17 @@ def main():
             esp = None
             try:
                 esp = Esp(path); log('ESP32 :', path); told = None
-                session(esp, nyx, livi, learn, live, idle)
+                session(esp, nyx, livi, learn, live, idle, phone)
             except OSError as e: why = '%s : %s' % (path, e)
             finally:
-                live.stop()
+                phone.reset(); live.stop()
                 if learn.run: learn.run = None; learn.say({'t': 'err', 'm': 'ESP32 d\u00e9branch\u00e9'})
                 if esp: esp.close()
         nyx.push(['S:can=0'], True)
         if why != told: log(why); told = why
         for _ in range(15):
-            time.sleep(0.2)
-            for c in nyx.commands(): idle.command(c); learn.command(c, False); live.command(c, none); c.startswith(('flash ', 'essai ')) and nyx.say({'t': c[:5], 'm': "L'ESP32 n'est pas branch\u00e9 au poste", 'end': 1})
+            time.sleep(0.2); phone.tick(time.monotonic())
+            for c in nyx.commands(): phone.command(c); idle.command(c); learn.command(c, False); live.command(c, none); c.startswith(('flash ', 'essai ')) and nyx.say({'t': c[:5], 'm': "L'ESP32 n'est pas branch\u00e9 au poste", 'end': 1})
 
 
 def flash(path, what='flash'):

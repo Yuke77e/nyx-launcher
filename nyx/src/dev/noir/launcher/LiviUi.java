@@ -449,6 +449,9 @@ final class LiviUi {
             }
         });
         if (!there) note("Il faut le nouveau script zbt.py sur le poste.");
+        pick("Lancer le script au démarrage du poste", "bootScript", 1, new String[] { "Non", "Oui" }, null);
+        m.choiceRow("CarPlay ne démarre pas", new String[] { "Réparer", "Tout relancer" }, -1, new MainActivity.Choice() {
+            @Override public void choose(int w) { Repair.ask(m, w == 1); } });
         if (System.currentTimeMillis() - askedAt > 5000) {
             askedAt = System.currentTimeMillis();
             final String before = LiviLink.state;

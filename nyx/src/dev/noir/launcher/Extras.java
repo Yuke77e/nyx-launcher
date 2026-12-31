@@ -62,6 +62,72 @@ final class Extras {
         alert("Batterie faible au démarrage", num("%.1f V au plus bas, deux fois de suite", starts.last().low), false);
     } };
 
+    // ---- steering wheel buttons: prefs "wheelKeys"
+
+    private boolean wheelAsk;
+    final Esp.Started wheelKey = new Esp.Started() { @Override public void start(String line) {
+        final String key = Wheel.key(line);
+        if (key == null) return;
+        if (wheelAsk && m.resumed) { wheelAsk = false; m.ui.removeCallbacks(wheelStop); wheelPick(key); return; }
+        String act = Wheel.load(m.prefs.getString("wheelKeys", "")).get(key);
+        if (act != null) wheelRun(act);
+    } };
+    private final Runnable wheelStop = new Runnable() { @Override public void run() { wheelAsk = false; m.toast("Aucun bouton reçu"); } };
+
+    /** the iPhone link changed: the open page follows */
+    final Runnable telChange = new Runnable() { @Override public void run() {
+        if ("iPhone".equals(MainActivity.settingsPage) && m.settings != null && m.settings.getVisibility() == View.VISIBLE) m.fillSettings();
+    } };
+
+    private void wheelRun(String act) {
+        if (act.startsWith("cp:")) { m.livi.press(act.substring(3)); return; }
+        if (act.equals("cam")) { if (!Dash.peek()) m.toast("Dashcam coupée dans les réglages"); return; }
+        if (act.equals("clip")) { DashClip.button(); return; }
+        if (m.resumed) {
+            if (act.equals("swap")) m.openLivi(); else if (act.equals("night") && m.night.showing()) m.night.hide(); else wheelAct(act);
+        } else m.getApplicationContext().startActivity(new android.content.Intent(m, MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("wheel", act));
+    }
+
+    /** Nyx is in front */
+    void wheelAct(String act) {
+        if (act.equals("dash")) m.dashScreen.show();
+        else if (act.equals("night")) m.night.show(false);
+        else if (act.equals("car")) m.showCar(true);
+        else if (act.equals("now")) m.nowScreen.show();
+    }
+
+    private void wheelPick(final String key) {
+        final java.util.List<String[]> l = new java.util.ArrayList<>();
+        l.add(new String[] { "", "Rien" });
+        for (String[] a : Wheel.OWN) l.add(a);
+        for (String[] a : Livi.ACTIONS) l.add(new String[] { "cp:" + a[0], "CarPlay : " + a[1] });
+        String[] names = new String[l.size()];
+        for (int i = 0; i < names.length; i++) names[i] = l.get(i)[1];
+        m.pickFromList(Wheel.name(key), names, new MainActivity.MenuPick() { @Override public void pick(int w) {
+            java.util.Map<String, String> k = Wheel.load(m.prefs.getString("wheelKeys", ""));
+            if (w == 0) k.remove(key); else k.put(key, l.get(w)[0]);
+            m.prefs.edit().putString("wheelKeys", Wheel.save(k)).apply();
+            m.fillSettings();
+        } });
+    }
+
+    private void wheelSettings() {
+        m.section("Boutons du volant");
+        m.choiceRow("Régler un bouton", new String[] { "Appuyer dessus" }, -1, new MainActivity.Choice() { @Override public void choose(int w) {
+            if (!Esp.linked()) { m.toast("L'ESP32 n'est pas entendu"); return; }
+            wheelAsk = true;
+            m.ui.removeCallbacks(wheelStop);
+            m.ui.postDelayed(wheelStop, 15_000);
+            m.toast("Appuyer sur le bouton du volant, brièvement ou une seconde");
+        } });
+        for (final java.util.Map.Entry<String, String> e : Wheel.load(m.prefs.getString("wheelKeys", "")).entrySet()) {
+            String what = e.getValue();
+            for (String[] a : Wheel.OWN) if (a[0].equals(what)) what = a[1];
+            for (String[] a : Livi.ACTIONS) if (("cp:" + a[0]).equals(what)) what = "CarPlay : " + a[1];
+            m.choiceRow(Wheel.name(e.getKey()), new String[] { what }, -1, new MainActivity.Choice() { @Override public void choose(int w) { wheelPick(e.getKey()); } });
+        }
+    }
+
     static final Cold cold = new Cold();
     private static final Forgot forgot = new Forgot();
     private static Refuel refuel;
@@ -1088,7 +1154,7 @@ final class Extras {
         fill.run();
     }
 
-    private void note(String text) {
+    void note(String text) {
         TextView t = Ui.text(m, Ui.regular, 16, Ui.TEXT_2);
         t.setText(text);
         t.setPadding(0, Ui.u(8), 0, Ui.u(4));
@@ -1204,6 +1270,8 @@ final class Extras {
     void settings() {
         sensorSettings();
         engineSettings();
+        wheelSettings();
+        Tel.settings(m);
         m.section("Alertes");
         intRow("Moteur trop chaud à partir de", "alHot", 105, HOT, 0, " °C");
         voltRow("La batterie ne charge pas sous", "alCharge", 12.8f, CHARGE);

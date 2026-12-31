@@ -488,11 +488,25 @@ final class Dash {
         if (gl != null) { gl.mirror = rear && flag("dashMirror", true); gl.redraw(); }
     }
 
+    private static boolean peek;
+    /** The rear on demand, as in reverse, until asked again. @return false when the dashcam is off */
+    static boolean peek() {
+        if (prefs == null || !on) return false;
+        ui.removeCallbacks(leave);
+        if (reversing) { if (peek) { peek = false; leave.run(); } return true; }
+        peek = reversing = true;
+        show(true);
+        DashFloat.update();
+        if (here && !DashFloat.allowed() && nyxVisible && screen != null) screen.dashScreen.show();
+        return true;
+    }
+
     /** Reverse gear in or out (Backcar, on the main thread). */
     static void reverse(boolean in) {
         if (prefs == null || !on || !flag("dashReverse", true)) return;
         ui.removeCallbacks(leave);
         if (in) {
+            peek = false;
             if (reversing) return;
             reversing = true;
             show(true);

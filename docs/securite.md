@@ -18,6 +18,8 @@ Toute autre requête de diagnostic est refusée par la fonction `allowed` de `di
 
 Ces identifiants sont propres à la W203. Sur une autre voiture, un même numéro peut correspondre à une commande différente. L'émission ne doit pas être activée avant d'avoir vérifié le rôle de chaque trame.
 
+Le programme comprend aussi une liaison Bluetooth avec l'iPhone, désactivée par défaut. Elle sert uniquement à lire les notifications et le niveau de batterie.
+
 ### Branchement
 
 - Retirer la résistance de 120 Ω du module CAN et contrôler la mesure avant de brancher. Sur un CAN confort tolérant aux pannes, cette résistance perturbe tout le réseau. Lors des essais, elle a laissé un voyant allumé contact coupé et provoqué un message de défaut airbag, disparus après débranchement. Voir [can.md](can.md).
@@ -31,6 +33,7 @@ Ces identifiants sont propres à la W203. Sur une autre voiture, un même numér
 - Le root est nécessaire pour CarPlay par LIVI, le pont ESP32, la barre de volume, l'accueil permanent et le logo de démarrage.
 - Le launcher d'origine doit rester activé. Sa désactivation a provoqué des plantages en boucle de SystemUI et des réglages sur le poste de test. `leger.sh secours` le rétablit comme accueil.
 - Ne pas redémarrer Android à chaud (`stop; start`) lorsque `noir-theme.sh` est actif : les mêmes plantages se produisent. Un redémarrage complet annule les effets de ce script.
+- Nyx utilise l'adb local du poste, s'il est ouvert, pour exécuter `boot.sh` et `puce.sh` en root. Un adb accessible sans clé l'est aussi pour les autres applications.
 - Sauvegarder `/great` avant de changer le logo ou l'animation de démarrage.
 
 ## Conduite
@@ -39,6 +42,8 @@ Ces identifiants sont propres à la W203. Sur une autre voiture, un même numér
 - Les radars, l'angle du volant et la caméra de recul dépendent du Wi-Fi, de l'USB et de plusieurs programmes. L'affichage peut être en retard ou figé.
 - La consommation est estimée par calcul et ne doit pas servir à évaluer l'autonomie restante.
 - Les réglages doivent être effectués à l'arrêt.
+- L'affichage du texte des messages en roulant est désactivé par défaut. Il est déconseillé de l'activer.
+- Les lignes de recul qui suivent le volant reposent sur des dimensions estimées. Elles ne remplacent pas le contrôle visuel.
 
 ## Données personnelles
 
@@ -49,5 +54,7 @@ Les fichiers suivants contiennent des informations personnelles et ne doivent pa
 | Enregistrements du CAN | numéro de série (trame `0x0B2` sur la W203), kilométrage, identifiant de clé. `kombi.py` masque le numéro de série dans ses fichiers, `enregistreur.html` ne le masque pas |
 | `zbt.log`, `diag.tgz` | adresse Bluetooth et nom du téléphone, adresse du réseau |
 | Sauvegarde de Nyx | réglages, plaque d'immatriculation, carnet de pleins |
+
+Les notifications de l'iPhone ne sont pas enregistrées : elles restent en mémoire, 30 minutes au maximum, et le journal de `kombi.py` ne contient ni nom ni texte. Elles circulent toutefois sur le bus de la voiture et apparaissent au compteur, visibles par les passagers. Un enregistrement du CAN réalisé avec un autre outil peut donc en contenir.
 
 Nyx utilise deux services en ligne (`Weather.java`) : `api.open-meteo.com` pour la météo, qui reçoit la position, et `ip-api.com`, qui détermine la ville à partir de l'adresse IP en l'absence de GPS.

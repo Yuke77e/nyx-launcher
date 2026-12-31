@@ -35,9 +35,12 @@ Nyx utilise la source la plus précise parmi celles disponibles :
 | `G:key=1,fl=0,fr=1,rl=0,rr=0` | contact, puis vitres ouvertes |
 | `D:bsl=1,washlow=1` | défauts signalés par la voiture (ampoules, niveaux, plaquettes), ou `D:none=0` |
 | `C:id=1700000000,avant=12.4,min=10.6,sec=1.2,eau=60` | dernier démarrage : tension avant, tension minimale, durée en secondes, température d'eau |
+| `B:08=1` | bouton du volant (bit de `0x1A8`) : 1 appui court, 2 appui long |
 | `S:can=1` | réception du CAN |
 
 La lecture de ces lignes est assurée par `Esp.java`, à compléter pour toute donnée supplémentaire.
+
+Les lignes `J:` transportent les réponses aux commandes envoyées par Nyx : `learn`, `live`, `rec` et `tel`.
 
 ## Affichage et réglages
 
@@ -88,6 +91,10 @@ Ces données proviennent du boîtier CAN du poste, par la diffusion `com.qf.vehi
 
 `kombi.py` lit ces signaux dans `table()` ; les listes `FAULTS` et `GLASS` de la classe `Live` indiquent ceux qui sont transmis à Nyx. Les textes et les délais des alertes sont définis dans `CarWatch.java`. Sur la W203, les positions proviennent des tables publiées et aucun de ces défauts n'a été observé sur la voiture de test. Une valeur marquée comme fausse dans Valeurs en direct ne déclenche plus d'alerte.
 
+### Boutons du volant
+
+Réglages > Voiture > Boutons du volant. Appuyer sur un bouton, brièvement ou plus de 0,7 seconde, puis choisir l'action. La fonction d'origine du bouton reste active. La classe `Keys` de `kombi.py` lit un bit par bouton dans la trame `0x1A8` ; sur une autre voiture, modifier cette trame, ainsi que les noms `PLACES` de `Wheel.java`.
+
 ### Radars de stationnement
 
 Sur la W203, `kombi.py` interroge le module des radars (classe `Radar`), ce qui implique d'émettre sur le bus. Cette fonction est propre à cette voiture et se désactive avec `radar auto 0`. Sur un autre véhicule, rechercher d'abord une trame qui varie en présence d'un obstacle, puis transmettre les distances par la ligne `P:`.
@@ -95,6 +102,10 @@ Sur la W203, `kombi.py` interroge le module des radars (classe `Radar`), ce qui 
 ### Affichage au compteur
 
 Fonction propre au compteur de la W203 (`esp32/radio/radio.h`). Sur une autre voiture, conserver l'ESP32 en écoute seule ; Nyx ne dépend pas de l'émission. Sans musique ni guidage, le compteur affiche une ou deux valeurs au choix : eau, batterie, température extérieure, autonomie ou consommation du trajet (classe `Idle` de `kombi.py`).
+
+### Appels et messages de l'iPhone
+
+Réglages > iPhone. L'ESP32 lit les notifications par le service Bluetooth ANCS d'Apple et `kombi.py` choisit ce qui est affiché (classe `Phone`). La liste `APPS` associe l'identifiant de chaque application à un nom court ; une application absente de la liste apparaît dans les réglages après sa première notification. L'affichage est propre au compteur de la W203. Android ne propose pas ce service. Le fonctionnement est décrit dans [can.md](can.md).
 
 ## Calculs
 
@@ -139,6 +150,8 @@ De nombreux moteurs diesel ne communiquent pas leur débit de carburant. Nyx est
 ### Caméra de recul
 
 La vue s'ouvre à la réception de la ligne `R:rev=1`, de la diffusion `BACKCAR_START` du poste ou de la propriété `debug.nyx.reverse`. Pour un poste qui ne signale la marche arrière que dans son journal, `carplay/nyx-recul.sh` fournit un exemple. Les lignes de guidage se règlent à l'écran.
+
+Les lignes suivent le volant lorsque son angle a été appris. `DashMarks.java` contient les dimensions utilisées : empattement (`BASE`, 2,715 m), distance de l'essieu arrière au pare-chocs (`REAR`) et rapport de direction (`RATIO`). Les deux dernières sont des estimations, à corriger avec le réglage « Courbure ».
 
 ### Dashcam
 

@@ -74,6 +74,9 @@ Voir [carplay.md](carplay.md) et [can.md](can.md).
 nyx/tests/run.sh unit                      # tests unitaires, quelques secondes
 nyx/tests/run.sh ecrans CanTest,DiagTest   # écrans sur PC (Maven, Robolectric), images dans tests/target/shots
 python3 esp32/tests/apprentissage_test.py  # kombi.py avec une voiture simulée
+python3 esp32/tests/page_nav_test.py  # page NAV du compteur
+python3 carplay/tests/puce_test.py  # relance de LIVI
+python3 esp32/tests/telephone_test.py  # appels et messages, avec un ESP32 simulé
 ```
 
 `python3 esp32/tests/fausse_voiture.py` exécute `kombi.py` avec une voiture simulée et permet d'essayer les pages sans matériel.

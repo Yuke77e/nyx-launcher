@@ -292,6 +292,8 @@ final class DashScreen {
             step("Bas des lignes : " + (100 - p.getInt("dashGuideB", DashMarks.BOTTOM)) + " %", "dashGuideB", DashMarks.BOTTOM, -2, 60, 100);
             step("Décalage des lignes : " + p.getInt("dashGuideX", 0) + " %", "dashGuideX", 0, 1, -30, 30);
         }
+        yesNo("Les lignes suivent le volant" + (Esp.steerKnown() ? "" : " (angle à apprendre dans Voiture)"), "dashBend", true, null);
+        if (p.getBoolean("dashBend", true)) step("Courbure : " + p.getInt("dashBendBy", 100) + " %", "dashBendBy", 100, 10, 50, 180);
         yesNo("Repères de distance", "dashMarks", true, null);
         if (p.getBoolean("dashMarks", true)) for (int i = 0; i < 3; i++) {
             final int k = i;

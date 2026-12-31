@@ -15,10 +15,11 @@ import java.net.Socket;
  * Optional: E:int=21.0 (cabin temperature), W:mv=1 (wipers away from their rest position)  W:hr=1 (rear window heater)
  * W:ri=1 (rear wiper, intermittent)  W:rw=1 (rear wipe / wash button held)
  * V:deg=-120 (steering wheel angle, left > 0)
- * J:{...} answers to "learn ..." (Learn.java), "live ..." and "rec ..." (CanLive.java): the only things Nyx sends on this link
+ * J:{...} answers to "learn ..." (Learn.java), "live ..." and "rec ..." (CanLive.java), "tel ..." (Tel.java): the only things Nyx sends on this link
  * M:v=52,rpm=1800,eau=84,volt=14.2,g=3,hand=0,range=520 (speed, engine, water, battery, lever 0 P 1 R 2 N 3 D, handbrake, the car's own range)
  * G:key=1,fl=0,fr=1,rl=0,rr=0 (ignition, windows open)  D:bsl=1,washlow=1 or D:none=0 (what the car complains about, see CarWatch)
  * C:id=1700000000,avant=12.4,min=10.6,sec=1.2,eau=60 (the last engine start: battery before, lowest while cranking, seconds, water)
+ * B:08=1 (steering wheel button, bit of 0x1A8: 1 short press, 2 long press)
  * U:nt=1,dk=0,tu=0 (rain and light sensor: night, dusk, tunnel)  W:rs=2 (wiper level the rain sensor asks for, 0 none)
  */
 final class Esp {
@@ -76,6 +77,9 @@ final class Esp {
     /** steering wheel, degrees, left > 0; straight ahead when not sent */
     static float steer() { return steerAt > 0 && SystemClock.elapsedRealtime() - steerAt < STALE ? steer : 0f; }
 
+    /** the angle is learned and heard */
+    static boolean steerKnown() { return steerAt > 0 && SystemClock.elapsedRealtime() - steerAt < STALE; }
+
     static int lamps() {
         long now = SystemClock.elapsedRealtime();
         int s = base;
@@ -88,6 +92,7 @@ final class Esp {
 
     interface Watched { void car(boolean glass, java.util.Set<String> up); }
     static Watched onWatch;
+    static Started onKey;
     interface Started { void start(String line); }
     static Started onStart;
 
@@ -132,10 +137,11 @@ final class Esp {
                         android.content.SharedPreferences p = Dash.prefs;
                         if (p != null && p.contains("radarAuto")) radarAuto(p.getBoolean("radarAuto", true));
                         if (p != null && (p.contains("idleA") || p.contains("idleB"))) idle(p);
+                        send("tel etat");
                         String l;
                         while ((l = r.readLine()) != null) {
                             l = l.trim();
-                            if (l.startsWith("J:")) { Told t = onLearn; if (t != null) t.line(l.substring(2)); continue; }
+                            if (l.startsWith("J:")) { if (Tel.line(l.substring(2))) continue; Told t = onLearn; if (t != null) t.line(l.substring(2)); continue; }
                             if (!parse(l, false)) continue;
                             final boolean motion = l.startsWith("V") || l.startsWith("W") || l.startsWith("P");      // often: only the 3D car follows
                             main.post(new Runnable() { @Override public void run() { Runnable c = motion ? onMotion : onChange; if (c != null) c.run(); } });
@@ -144,7 +150,7 @@ final class Esp {
                     } finally {
                         try { s.close(); } catch (Exception ignored) {}
                     }
-                    out = null;
+                    out = null; Tel.forget();
                     status = "absent";
                     if (!Bench.active) lampsAt = 0;
                     try { Thread.sleep(wait); } catch (InterruptedException ignored) {}
@@ -182,6 +188,11 @@ final class Esp {
             for (String kv : l.substring(2).split(",")) if (kv.endsWith("=1")) up.add(kv.substring(0, kv.length() - 2));
             final boolean glass = l.charAt(0) == 'G';
             main.post(new Runnable() { @Override public void run() { Watched w = onWatch; if (w != null && !Bench.active) w.car(glass, up); } });
+            return false;
+        }
+        if (l.startsWith("B:")) {
+            final String line = l;
+            main.post(new Runnable() { @Override public void run() { Started s = onKey; if (s != null && !Bench.active) s.start(line); } });
             return false;
         }
         if (l.startsWith("C:")) {

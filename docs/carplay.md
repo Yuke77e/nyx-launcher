@@ -28,6 +28,16 @@ Un poste sur lequel ZLINK assure déjà CarPlay sans fil possède la puce néces
 
 `collect.sh` rassemble les journaux. Ils contiennent l'adresse et le nom du téléphone et doivent être relus avant tout partage.
 
+## Démarrage par Nyx et puce non détectée
+
+LIVI ne recherche la puce Apple qu'à son lancement. Si l'accès à `/dev/i2c-0` n'est pas encore ouvert, il affiche « No coprocessor found » jusqu'à sa relance.
+
+- Android ne réveille pas toujours Termux:Boot. Nyx exécute donc `boot.sh` par l'adb du poste (`127.0.0.1:9876`) lorsqu'il démarre moins de 10 minutes après l'allumage. Un script déjà lancé n'est pas exécuté une seconde fois. Le réglage « Lancer le script au démarrage du poste » désactive cette fonction. Termux reste nécessaire pour Python.
+- Le réglage « CarPlay ne démarre pas » propose de rouvrir l'accès à la puce et de relancer LIVI, ou d'exécuter à nouveau `boot.sh`.
+- `puce.sh`, inclus dans l'APK et installé par ces deux fonctions, ajoute à `boot.sh` des lignes marquées `# puce` et un programme qui relance LIVI si la puce n'a pas été trouvée, trois fois au plus en 15 minutes. L'original est conservé dans `boot.sh.avant-puce`. `sh puce.sh non` retire ces lignes.
+
+Ces fonctions n'ont aucun effet sur un poste dont l'adb local n'accorde pas le root. Elles ont été vérifiées sur PC.
+
 ## Protocole
 
 LIVI communique avec un module « blink » par un port série, au moyen de commandes `AT`. Sur le poste de test, l'application d'origine dialogue avec le module Goodocom en TCP sur `127.0.0.1:3152`. Ce protocole a été identifié en suivant les appels système de ZLINK avec `strace` pendant la connexion d'un téléphone.

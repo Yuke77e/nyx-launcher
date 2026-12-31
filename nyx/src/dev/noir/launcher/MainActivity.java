@@ -98,7 +98,7 @@ public class MainActivity extends Activity {
     final Homes homes = new Homes(this);
     final Startup startup = new Startup(this);
     final NavScreen navScreen = new NavScreen(this);
-    static final String VERSION = "3.83";
+    static final String VERSION = "3.93";
     final DashScreen dashScreen = new DashScreen(this);
     final Learn learn = new Learn(this);
     final CanLive canLive = new CanLive(this);
@@ -127,6 +127,7 @@ public class MainActivity extends Activity {
         extras.loadRanges();
         Glass.load(prefs.getString("glass", ""), System.currentTimeMillis());
         startup.created();
+        Repair.atStart(this);
         restoreTrack();
         // weather from the last run, until the network answers; the ground takes its colours from it
         Weather cached = Weather.decode(prefs.getString("weatherCache", null));
@@ -194,6 +195,8 @@ public class MainActivity extends Activity {
         Esp.onMotion = espMotion;
         Esp.onWatch = extras.carWatch;
         Esp.onStart = extras.carStart;
+        Esp.onKey = extras.wheelKey;
+        Tel.onChange = extras.telChange;
         Esp.start();
         Nav.onChange = navChange;
         Nav.start(ui);
@@ -206,7 +209,9 @@ public class MainActivity extends Activity {
     }
 
     /** a touch on the small picture over CarPlay */
-    private void openDash(Intent i) { if (i != null && i.getBooleanExtra("dash", false)) { i.removeExtra("dash"); dashScreen.show(); } }
+    private void openDash(Intent i) { if (i != null && i.getBooleanExtra("dash", false)) { i.removeExtra("dash"); dashScreen.show(); }
+        String w = i == null ? null : i.getStringExtra("wheel");
+        if (w != null) { i.removeExtra("wheel"); extras.wheelAct(w); } }
 
     final Runnable navChange = new Runnable() {
         @Override public void run() { navScreen.watch(Nav.state.active); extras.navWatch(); night.render(); }
@@ -285,6 +290,8 @@ public class MainActivity extends Activity {
         if (Esp.onMotion == espMotion) Esp.onMotion = null;
         if (Esp.onWatch == extras.carWatch) Esp.onWatch = null;
         if (Esp.onStart == extras.carStart) Esp.onStart = null;
+        if (Esp.onKey == extras.wheelKey) Esp.onKey = null;
+        if (Tel.onChange == extras.telChange) Tel.onChange = null;
         if (Car.listener == carListener) Car.listener = null;
         if (Car.accListener == accListener) Car.accListener = null;
         saveTrip();
@@ -2686,7 +2693,7 @@ public class MainActivity extends Activity {
             { "triptime", "Durée du trajet" }, { "doors", "Ouvertures" },
             { "heading", "Cap (GPS)" }, { "alt", "Altitude (GPS)" },
             { "ext", "Température extérieure (ESP32)" }, { "tank", "Niveau de carburant (ESP32)" }, { "range", "Autonomie (ESP32)" }, { "odo", "Kilométrage (ESP32)" },
-            { "crank", "Batterie au dernier démarrage (ESP32)" } };
+            { "crank", "Batterie au dernier démarrage (ESP32)" }, { "phone", "Batterie de l'iPhone (ESP32)" } };
     static final String DEFAULT_CAR_VALUES = "speed,fuel,water";
     final List<String> carTileKeys = new ArrayList<>();
     final List<Stat> carTileStats = new ArrayList<>();
@@ -2725,6 +2732,7 @@ public class MainActivity extends Activity {
             case "ext": return new String[] { Esp.linked() && !Float.isNaN(Esp.ext) ? String.format(Locale.FRANCE, "%.1f", Esp.ext) : "--", "°C", "Extérieur" };
             case "tank": { boolean l = tankLitres(); return new String[] { Tank.value(tankPct(), l), l ? "L" : "%", "Carburant" }; }
             case "range": { int own = Car.range(), r = own > 0 ? own : Tank.range(tankPct(), usualL100()); return new String[] { r >= 0 ? String.valueOf(r) : "--", "km", "Autonomie ≈" }; }
+            case "phone": { int b = Tel.battery(); return new String[] { b < 0 ? "--" : String.valueOf(b), "%", "iPhone" }; }
             case "crank": { Starts.Start s = extras.starts().last(); return new String[] { s == null ? "--" : String.format(Locale.FRANCE, "%.1f", s.low), "V", "Au démarrage" }; }
             case "odo": return new String[] { Esp.km > 0 ? String.format(Locale.FRANCE, "%,d", Esp.km) : "--", "km", "Compteur" };
             case "heading": return new String[] { Compass.heading >= 0 ? Boot.point(Compass.heading) : "--", Compass.heading >= 0 ? Math.round(Compass.heading) % 360 + "°" : "", "Cap" };
@@ -4524,8 +4532,9 @@ public class MainActivity extends Activity {
             { "Accueil et nuit", "Écrans d'accueil", "Mode nuit" },
             { "CarPlay", "Guidage CarPlay", "LIVI" },
             { "Dashcam", "Dashcam", "Caméra de recul", "Aide à la conduite", "Photos et vidéos" },
-            { "Voiture", "Voiture", "Compteur sans musique", "Moteur froid", "Commandes de la voiture", "Capteurs pluie et lumière" },
+            { "Voiture", "Voiture", "Compteur sans musique", "Moteur froid", "Boutons du volant", "Commandes de la voiture", "Capteurs pluie et lumière" },
             { "Voiture 3D", "Voiture 3D" },
+            { "iPhone", "Appels et messages" },
             { "Trajets", "Dernier trajet", "Carnet de pleins", "Essais et chrono", "Boussole et altitude" },
             { "Alertes", "Alertes", "Alerte de vitesse" },
             { "Applications", "Dock", "Applications masquées" },

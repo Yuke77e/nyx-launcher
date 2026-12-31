@@ -111,6 +111,7 @@ Signaux vérifiés sur la voiture de test, sauf mention contraire. La notation `
 | Température extérieure | `0x017` | octet 0 / 2 - 40 |
 | Essuie-glaces en mouvement | `0x070` | 0.02 |
 | Carburant | `0x090` | octet 0 / 2, en % |
+| Boutons du volant | `0x1A8` | octet 0, un bit par bouton : 04, 08, 10 et 20 observés, les autres d'après les tables |
 | Kilométrage, autonomie | `0x0D4` | octets 2 à 4 / 10 ; octets 5-6 |
 | Capteur de pluie (à vérifier) | `0x270` | 4 derniers bits de l'octet 1 |
 
@@ -144,7 +145,25 @@ Trois contraintes ont été relevées pendant les essais :
 - Deux appareils qui émettent simultanément le même identifiant entrent en collision, puis répètent leur envoi au même instant. Les envois sont effectués sans répétition automatique et avec un léger décalage.
 - Certains caractères, dont `0x7E`, bloquent le compteur. `radio.h` limite l'envoi à une liste de caractères autorisés, qui doit être conservée.
 
-La page NAV suit le même principe et reçoit la route, la distance et la forme de la flèche (`nav()` et `guide()` dans `kombi.py`).
+La page NAV suit le même principe et reçoit la route, la distance et la forme de la flèche (`nav()` et `guide()` dans `kombi.py`). En l'absence de guidage, elle affiche le titre et l'artiste (classe `Song`), remplacés quelques secondes par un appel ou un message. La commande `tel regle musique 0` rétablit le texte « PAS DE GUIDAGE ».
+
+Seul le premier texte de cette page est dessiné par le compteur de test. Les séquences commençant par `~`, utilisables sur la page AUDIO, figent la page NAV et ne doivent pas y être envoyées. Les essais `bas` et `rue` de `essai.sh` servent à rechercher une autre mise en page ; `bas` demande la version 20 du programme `radio`.
+
+La page TEL utilise le même échange avec quatre lignes de texte (`tel()` dans `kombi.py`). Sur le compteur de test, seules les deux premières apparaissent, chacune répartie sur deux rangées. L'essai `sh essai.sh tel`, voiture à l'arrêt, permet de vérifier ce comportement.
+
+## Notifications de l'iPhone
+
+À partir de la version 19, le programme `radio` peut lire les notifications d'un iPhone par le service Bluetooth ANCS (`bt.h` et `ancs.h`). La fonction est désactivée par défaut.
+
+1. Dans Nyx, ouvrir Réglages > iPhone et activer l'affichage. L'ESP32 devient visible pendant 2 minutes.
+2. Sur l'iPhone, ouvrir Réglages > Bluetooth, choisir « Nyx » dans Autres appareils, puis accepter le jumelage et le partage des notifications.
+3. Dans Nyx, choisir les applications, la page du compteur (AUDIO, TEL ou les deux) et le contenu affiché à l'arrêt et en roulant.
+
+Le réglage « Page Navigation, à la place de la rue », désactivé par défaut, remplace un moment le nom de la rue par celui de l'expéditeur. La rue reste affichée à moins de 300 m, ou de 10 secondes, d'une manœuvre.
+
+Par défaut, seul le nom de l'expéditeur apparaît en roulant ; le texte s'affiche à l'arrêt. En dehors des 2 minutes de jumelage, un iPhone inconnu est refusé.
+
+L'affichage sur la page TEL a été vérifié sur la voiture avec des textes d'essai. La liaison Bluetooth a été testée sur PC avec des données simulées, sans iPhone réel.
 
 ## Interrogation des radars de stationnement
 

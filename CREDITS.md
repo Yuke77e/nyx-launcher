@@ -33,6 +33,7 @@ La voiture 3D, les fonds animés, les icônes et le logo ont été créés pour 
 
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime) 1.19.2, Microsoft, MIT (`licenses/MIT-onnxruntime.txt`). Inclus dans l'APK.
 - Ressources d'Android 14 (AOSP, Apache-2.0), publiées par Robolectric. Utilisées pour la compilation, absentes de l'APK.
+- [NimBLE-Arduino](https://github.com/h2zero/NimBLE-Arduino) 2.5.0, Apache-2.0 (`licenses/Apache-2.0.txt`). Inclus dans le programme `radio` compilé.
 
 ## Projets utilisés ou étudiés
 

@@ -6,6 +6,7 @@ public class N {
     static long t = 1000;
     static int drive(Refuel r, int sec, int pct, int noise) { int best = 0; for (int i = 0; i < sec; i++) { t += 1000; best = Math.max(best, r.feed(pct + (noise == 0 ? 0 : i % (2 * noise + 1) - noise), 50, t, t)); } return best; }
     static void still(Refuel r, int sec, int pct) { for (int i = 0; i < sec; i++) { t += 1000; r.feed(pct, 0, t, t); } }
+    static android.content.SharedPreferences prefs() { return (android.content.SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(N.class.getClassLoader(), new Class[] { android.content.SharedPreferences.class }, new java.lang.reflect.InvocationHandler() { public Object invoke(Object o, java.lang.reflect.Method m, Object[] a) { return a[1]; } }); }
     /** side 0 none, 1 left, 2 right, 3 both */
     static String go(Forgot f, int sec, int v, boolean brake, int side, int after) { String r = ""; for (int i = 1; i <= sec; i++) { t += 1000; int x = f.check(v, brake, (side & 1) > 0 && i % 4 != 0, (side & 2) > 0 && i % 4 != 0, t, true, after); if (x > 0) r += i + ":" + x + " "; } return r; }
     public static void main(String[] a) {
@@ -30,6 +31,11 @@ public class N {
         eq("", go(new Forgot(), 24, 130, false, 1, 300)); eq("30:2 ", go(new Forgot(), 60, 50, false, 1, 400)); eq("35:2 ", go(new Forgot(), 120, 54, false, 1, 500)); eq("26:3 ", go(new Forgot(), 60, 130, false, 2, 500)); eq("", go(new Forgot(), 200, 54, false, 3, 500)); eq("", go(new Forgot(), 200, 54, false, 1, 0));
         eq("", go(new Forgot(), 90, 0, true, 1, 300)); eq("", go(new Forgot(), 90, 8, true, 0, 500)); eq("3:1 33:1 63:1 ", go(new Forgot(), 80, 30, true, 0, 500));
         Forgot f = new Forgot(); String z2 = ""; for (int i = 0; i < 20; i++) z2 += go(f, 20, 50, false, 1, 300) + go(f, 5, 50, false, 0, 300); eq("", z2);
+        eq("3l", Wheel.key("B:08=2")); eq("6s", Wheel.key("B:40=1")); assert Wheel.key("B:0C=1") == null && Wheel.key("B:00=1") == null && Wheel.key("B:08=3") == null;
+        Map<String, String> k = Wheel.load("3l=cam;6s=cp:accept;9s=x;junk"); eq("3l=cam;6s=cp:accept", Wheel.save(k)); eq("Long : gauche, en bas ▼", Wheel.name("3l")); eq(0, Wheel.load("").size());
+        DashMarks g = new DashMarks(prefs()); for (int i = 0; i < 3; i++) assert Math.abs(g.distance(g.y[i]) - g.d[i]) < .1 : g.distance(g.y[i]);
+        eq(0f, g.bend(.65f, 0, true, 1)); assert g.bend(.65f, 180, true, 1) < 0 && g.bend(.65f, 180, false, 1) > 0 && g.bend(.65f, -180, true, 1) > 0;
+        String b = ""; for (float at : new float[] { .8f, .65f, .51f }) for (int w : new int[] { 90, 360, 540 }) b += String.format(Locale.US, "%.2f m ", g.bend(at, w, false, 1) / g.half(at) * DashMarks.HALF); System.out.println("ecart a 2, 3 et 5 m pour 90, 360, 540 deg : " + b);
         System.out.println("N ok");
     }
 }

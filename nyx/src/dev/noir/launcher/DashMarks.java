@@ -57,6 +57,33 @@ final class DashMarks {
         return (float) ((a * dist + b) / (dist + c));
     }
 
+    /** tenths of a metre from the bumper at a height of the picture, NaN when the marks fit no ground */
+    float distance(float at) {
+        double[][] m = new double[3][];
+        for (int i = 0; i < 3; i++) m[i] = new double[]{d[i], 1, -y[i], (double) y[i] * d[i]};
+        double det = det(m, 0, 1, 2);
+        if (Math.abs(det) < 1e-9) return Float.NaN;
+        double a = det(m, 3, 1, 2) / det, b = det(m, 0, 3, 2) / det, c = det(m, 0, 1, 3) / det;
+        if (a >= y[2] || a * c - b >= 0 || d[0] + c <= 0 || at <= a + .01) return Float.NaN;
+        return (float) Math.max(0, (b - at * c) / (at - a));
+    }
+
+    /** W203 wheelbase, rear axle to bumper, half the width between the lines (m); steering ratio: rounded, to be tuned with "Courbure" */
+    static final float BASE = 2.715f, REAR = 1f, HALF = .9f, RATIO = 15f;
+
+    /** How far the path has moved sideways at a height, in parts of the picture's width. steer: degrees, left > 0; reversing. NaN past a quarter turn. */
+    float bend(float at, float steer, boolean mirrored, float strength) {
+        if (Math.abs(steer) < 2) return 0;
+        float s = distance(at);
+        if (Float.isNaN(s)) return 0;
+        s = Math.min(s / 10f, 12) + REAR;
+        double r = BASE / Math.tan(Math.toRadians(Math.min(42, Math.abs(steer) / RATIO) * strength));      // radius at the rear axle
+        if (s > .9 * r) return Float.NaN;       // the car has turned across the picture: nothing honest to draw there
+        double side = r - Math.sqrt(r * r - s * s);
+        // wheel to the left: the tail goes to the car's left, which is on the left only in a mirrored picture
+        return (float) (Math.signum(steer) * (mirrored ? -1 : 1) * side * half(at) / HALF);
+    }
+
     private static double det(double[][] m, int i, int j, int k) {
         return m[0][i] * (m[1][j] * m[2][k] - m[1][k] * m[2][j]) - m[0][j] * (m[1][i] * m[2][k] - m[1][k] * m[2][i])
                 + m[0][k] * (m[1][i] * m[2][j] - m[1][j] * m[2][i]);

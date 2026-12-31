@@ -201,7 +201,8 @@ final class DashPane extends FrameLayout implements TextureView.SurfaceTextureLi
         /** Lines of the car's width and distances on flat ground, as set by the driver: nothing here is measured live. */
         private void guides(Canvas c, float u) {
             DashMarks g = new DashMarks(Dash.prefs);
-            boolean marks = Dash.flag("dashMarks", true);
+            boolean marks = Dash.flag("dashMarks", true), mirrored = Dash.flag("dashMirror", true);
+            float turn = calibrate || !Dash.flag("dashBend", true) ? 0 : Esp.steer(), strength = Dash.prefs.getInt("dashBendBy", 100) / 100f;
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeCap(Paint.Cap.BUTT);
             if (Dash.flag("dashGuides", true)) {
@@ -213,13 +214,22 @@ final class DashPane extends FrameLayout implements TextureView.SurfaceTextureLi
                     if (cut[i] <= cut[i + 1]) continue;
                     p.setColor(ZONES[i]);
                     for (int s = -1; s < 2; s += 2) {
-                        c.drawLine(px(g.mid + s * g.half(cut[i])), py(cut[i]), px(g.mid + s * g.half(cut[i + 1])), py(cut[i + 1]), p);
-                        if (!marks) c.drawLine(px(g.mid + s * g.half(cut[i + 1])), py(cut[i + 1]), px(g.mid + s * g.half(cut[i + 1])) - s * 60 * u, py(cut[i + 1]), p);
+                        path.reset();
+                        int n = turn == 0 ? 1 : 10;
+                        for (int k = 0; k <= n; k++) {
+                            float at = cut[i] + (cut[i + 1] - cut[i]) * k / n, x = px(g.mid + s * g.half(at) + g.bend(at, turn, mirrored, strength));
+                            if (Float.isNaN(x)) break;
+                            if (k == 0) path.moveTo(x, py(at)); else path.lineTo(x, py(at));
+                        }
+                        c.drawPath(path, p);
+                        float e = px(g.mid + s * g.half(cut[i + 1]) + g.bend(cut[i + 1], turn, mirrored, strength));
+                        if (!marks && !Float.isNaN(e)) c.drawLine(e, py(cut[i + 1]), e - s * 60 * u, py(cut[i + 1]), p);
                     }
                 }
             }
             if (marks) for (int i = 0; i < 3; i++) {
-                float a = g.half(g.y[i]), y = py(g.y[i]), l = calibrate ? x0 : px(g.mid - a), r = calibrate ? x0 + w : px(g.mid + a);
+                float a = g.half(g.y[i]), y = py(g.y[i]), off = g.bend(g.y[i], turn, mirrored, strength), l = calibrate ? x0 : px(g.mid - a + off), r = calibrate ? x0 + w : px(g.mid + a + off);
+                if (Float.isNaN(off)) continue;
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth(9 * u);
                 p.setColor(0x80000000);

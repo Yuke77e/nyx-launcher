@@ -11,7 +11,7 @@ class Radio {
   typedef bool (*SendFn)(const uint8_t d[8], bool once);   // once : pas de reemission en cas de collision
   explicit Radio(SendFn s) : send_(s) { setText("NYX"); }
 
-  void start(uint32_t now) { on_ = true; busy_ = false; ackHead_ = ackTail_ = 0; want26_ = false; last24_ = now - 1000; last26_ = now; lastOk_ = 0; okCount = 0; nokCount = 0; blocked = passed = passed24 = 0; pass24_ = 2; want29_ = heads(); open_ = 0; stage_ = 0; redraw(true); preDone_ = false; navUp_ = navWant24_ = false; nav20_ = 0; navAck_ = 0; }
+  void start(uint32_t now) { on_ = true; busy_ = false; ackHead_ = ackTail_ = 0; want26_ = false; last24_ = now - 1000; last26_ = now; lastOk_ = 0; okCount = 0; nokCount = 0; blocked = passed = passed24 = 0; pass24_ = 2; want29_ = heads(); open_ = 0; stage_ = 0; redraw(true); preDone_ = false; for (Page &p : page_) { p.up = p.want24 = false; p.at20 = 0; p.ack = 0; } }
   void stop() { on_ = false; busy_ = false; ackHead_ = ackTail_ = 0; }
   bool on() const { return on_; }
   uint32_t lastOk() const { return lastOk_; }
@@ -53,16 +53,33 @@ class Radio {
     if (n) { want29_ = want24_ = false; redraw(true); } else fresh();
   }
   bool drawing() const { return stage_; }
-  // Page NAV. Echange releve sur une voiture avec GPS d'origine : 20 -> (21) -> 24 -> (25) -> 26.
+  // Pages NAV et TEL. Echange releve sur des voitures avec GPS et telephone d'origine : 20 -> (21) -> 24 -> (25) -> 26.
   // b : contenu du 26 a partir du nombre de textes, sans le zero final ni la somme de controle.
-  bool setNav(const uint8_t *b, uint8_t n) {
-    if (n < 4 || n > sizeof(nav_)) return false;
-    if (n == navLen_ && !memcmp(nav_, b, n)) return true;
-    memcpy(nav_, b, n); navLen_ = n; navWant26_ = true; navBad_ = 0; return true;
+  bool setPage(bool tel, const uint8_t *b, uint8_t n) {
+    Page &p = page_[tel];
+    if (n < 4 || n > sizeof(p.t)) return false;
+    if (n == p.len && !memcmp(p.t, b, n)) return true;
+    memcpy(p.t, b, n); p.len = n; p.want26 = true; p.bad = 0; return true;
   }
-  void navOff() { navLen_ = 0; navUp_ = navWant24_ = navWant26_ = false; navAck_ = 0; nav20_ = 0; navPend_ = navMiss_ = 0; }
-  bool navUp() const { return navUp_; }
+  void pageOff(bool tel) { Page &p = page_[tel]; p.len = 0; p.up = p.want24 = p.want26 = false; p.ack = 0; p.at20 = 0; p.pend = p.miss = p.ilen = p.xlen = p.t24 = 0; }
+  // Essais de mise en page (NAV) : contenu du 24 a partir de l'octet qui suit "24", sans la somme de controle ; vide = celui d'origine
+  bool setInit(const uint8_t *b, uint8_t n) {
+    Page &p = page_[0];
+    if (n > sizeof(p.i)) return false;
+    if (n == p.ilen && !memcmp(p.i, b, n)) return true;
+    memcpy(p.i, b, n); p.ilen = n; if (p.len) { p.want24 = p.want26 = true; p.bad = 0; } p.t24 = 4; return true;
+  }
+  // Un message isole de la page NAV (28 symboles ou 29 ligne du haut), envoye une fois apres le 26
+  bool setExtra(const uint8_t *b, uint8_t n) {
+    Page &p = page_[0];
+    if (n < 6 || n > sizeof(p.x) || (b[0] != 0x28 && b[0] != 0x29)) return false;
+    memcpy(p.x, b, n); p.xlen = n; p.tx = 4; return true;
+  }
+  bool setNav(const uint8_t *b, uint8_t n) { return setPage(false, b, n); }
+  void navOff() { pageOff(false); }
+  bool navUp() const { return page_[0].up; }
   uint32_t navOk = 0, navNok = 0, navMute = 0;    // messages de la page NAV acceptes, refuses, sans reponse
+  uint32_t telOk() const { return page_[1].ok; } uint32_t telNok() const { return page_[1].nok; } uint32_t telMute() const { return page_[1].mute; }
 
  private:
   struct Line {
@@ -137,7 +154,7 @@ class Radio {
       if (busy_ && waitFC_) { waitFC_ = false; stMin_ = 5; nextCf_ = now + 4; }
       return;
     }
-    if (d[0] < 0x10 && d[1] == NAV) { onNav(d, now); return; }
+    if (d[0] < 0x10 && (d[1] == NAV || d[1] == TEL)) { onPage(page_[d[1] == TEL], d, now); return; }
     if (d[0] >= 0x10 || d[1] != PAGE) return;     // autres pages : pas encore gerees
     uint8_t len = d[0], pkg = d[2];
     if (len == 3 && (d[3] == 0x06 || d[3] == 0x15)) {   // accuse de reception du compteur
@@ -194,9 +211,9 @@ class Radio {
       if (send_(f, false)) ackTail_ = (ackTail_ + 1) % 8;
       return;
     }
-    if (navAck_ && !open_) {
-      const uint8_t f[8] = {0x03, NAV, navAck_, 0x06, 0, 0, 0, 0};
-      if (send_(f, false)) navAck_ = 0;
+    for (Page &p : page_) if (p.ack && !open_) {
+      const uint8_t f[8] = {0x03, p.id, p.ack, 0x06, 0, 0, 0, 0};
+      if (send_(f, false)) p.ack = 0;
       return;
     }
     if (withBox(now)) {
@@ -269,46 +286,63 @@ class Radio {
     if (open_ == 1 && mode_) { if (boxOk_) passed24++; if (boxOk_ && segN_) redraw(true); want29_ = want29_ || (boxOk_ && heads()); if (boxOk_ && mode_ >= 3) want26_ = true; }
     open_ = 0;
   }
-  static const uint8_t PAGE = 0x03, NAV = 0x04;
-  void onNav(const uint8_t *d, uint32_t now) {
-    if (!navLen_) return;                         // page NAV pas demandee : on laisse le compteur sans reponse, comme avant
+  static const uint8_t PAGE = 0x03, NAV = 0x04, TEL = 0x05;
+  struct Page {
+    uint8_t id, t[54], i[32], x[32], len = 0, ilen = 0, xlen = 0, t24 = 0, tx = 0, ack = 0; bool up = false, want24 = false, want26 = false;
+    uint32_t at = 0, at20 = 0, pend = 0, ok = 0, nok = 0, mute = 0; uint8_t miss = 0, bad = 0;
+    explicit Page(uint8_t i) : id(i) {}
+  };
+  void onPage(Page &p, const uint8_t *d, uint32_t now) {
+    if (!p.len) return;                           // page pas demandee : on laisse le compteur sans reponse, comme avant
     uint8_t pkg = d[2];
     if (d[0] == 3 && (d[3] == 0x06 || d[3] == 0x15)) {
       lastAck_ = now;
-      if (pkg == 0x26) navPend_ = 0;
-      navMiss_ = 0;
-      if (d[3] == 0x06) { if (pkg == 0x26) { navOk++; navUp_ = true; } }
-      else { navNok++; if (pkg == 0x26) navWant26_ = ++navBad_ < 3; }   // refuse trois fois : on attend le contenu suivant
-      return;
+      if (pkg == 0x26) p.pend = 0;
+      if (pkg == 0x24) p.t24 = 0;
+      if (p.xlen && pkg == p.x[0]) p.xlen = 0;
+      p.miss = 0;
+      if (d[3] == 0x06) { if (pkg == 0x26) { p.ok++; p.up = true; } }
+      else { p.nok++; if (pkg == 0x26) p.want26 = ++p.bad < 3; }   // refuse trois fois : on attend le contenu suivant
+      count(p); return;
     }
-    if (pkg == 0x21 || pkg == 0x22 || pkg == 0x25 || pkg == 0x27) navAck_ = pkg;
-    if (pkg == 0x21 || pkg == 0x22) navWant24_ = true;
-    if (pkg == 0x25) navWant26_ = true;
+    if (pkg == 0x21 || pkg == 0x22 || pkg == 0x25 || pkg == 0x27) p.ack = pkg;
+    if (pkg == 0x21 || pkg == 0x22) p.want24 = true;
+    if (pkg == 0x25) p.want26 = true;
   }
-  // Vrai si quelque chose est parti pour la page NAV
-  bool navTick(uint32_t now) {
-    if (!navLen_) return false;
-    if (navPend_ && now - navPend_ > 400) {        // pas de reponse : on renvoie, puis on rouvre la page
-      navPend_ = 0; navMute++; navWant26_ = true;
-      if (++navMiss_ >= 3) { navMiss_ = 0; navUp_ = navWant26_ = navWant24_ = false; nav20_ = 0; }
+  void count(const Page &p) { if (p.id == NAV) { navOk = p.ok; navNok = p.nok; navMute = p.mute; } }
+  // Vrai si quelque chose est parti pour cette page
+  bool pageTick(Page &p, uint32_t now) {
+    if (!p.len) return false;
+    if (p.pend && now - p.pend > 400) {           // pas de reponse : on renvoie, puis on rouvre la page
+      p.pend = 0; p.mute++; p.want26 = true; count(p);
+      if (++p.miss >= 3) { p.miss = 0; p.up = p.want26 = p.want24 = false; p.at20 = 0; }
     }
-    if (navWant24_) {
-      static const uint8_t t[12] = {NAV, 0x24, 0x03, 0x00, 0x01, 0x03, 0, 0, 0, 0, 0, 0};
-      memcpy(buf_, t, 12); checksum(buf_, 13);
-      if (begin(13, now)) { navWant24_ = false; navAt_ = now; }
+    if (p.t24 && p.up && !p.pend && !p.want26 && now - p.at >= 150) { p.t24--; p.want24 = p.want26 = true; }   // mise en page d'essai sans reponse : on renvoie
+    if (p.want24) {
+      static const uint8_t nav[12] = {NAV, 0x24, 0x03, 0x00, 0x01, 0x03, 0, 0, 0, 0, 0, 0};
+      static const uint8_t tel[27] = {TEL, 0x24, 0x02, 0x60, 0x01, 0x04, 0, 0, 0, 0x15, 0, 0x01, 0, 0x02, 0, 0x03, 0, 0x04, 0, 0x05, 0,   // quatre lignes, sans symbole
+                                      'T', 'E', 'L', ' ', ' ', 0};
+      uint8_t n = p.id == NAV ? 12 : 27;
+      memcpy(buf_, p.id == NAV ? nav : tel, n); if (p.ilen) { memcpy(buf_ + 2, p.i, p.ilen); n = 2 + p.ilen; } checksum(buf_, n + 1);
+      if (begin(n + 1, now)) { p.want24 = false; p.at = now; }
       return true;
     }
-    if (navUp_ || navWant26_) {
-      if ((navWant26_ && now - navAt_ >= 150) || now - navAt_ >= 5000) {
-        buf_[0] = NAV; buf_[1] = 0x26; buf_[2] = 0x01; buf_[3] = 0x00;
-        memcpy(buf_ + 4, nav_, navLen_); buf_[4 + navLen_] = 0; checksum(buf_, navLen_ + 6);
-        if (begin(navLen_ + 6, now)) { navWant26_ = false; navAt_ = now; navPend_ = now | 1; }
+    if (p.up || p.want26) {
+      if ((p.want26 && now - p.at >= 150) || now - p.at >= 5000) {
+        buf_[0] = p.id; buf_[1] = 0x26; buf_[2] = 0x01; buf_[3] = 0x00;
+        memcpy(buf_ + 4, p.t, p.len); buf_[4 + p.len] = 0; checksum(buf_, p.len + 6);
+        if (begin(p.len + 6, now)) { p.want26 = false; p.at = now; p.pend = now | 1; }
         return true;
       }
     }
-    if (!navUp_ && (!nav20_ || now - nav20_ >= 3000)) {   // s'annoncer jusqu'a ce que la page soit acceptee
-      const uint8_t f[8] = {0x05, NAV, 0x20, 0x02, 0x11, 0xC2, 0, 0};
-      if (send_(f, false)) nav20_ = now | 1;
+    if (p.xlen && p.up && !p.want26 && !p.pend && now - p.at >= 150) {
+      buf_[0] = p.id; memcpy(buf_ + 1, p.x, p.xlen); checksum(buf_, p.xlen + 2);
+      if (begin(p.xlen + 2, now)) { if (!--p.tx) p.xlen = 0; p.at = now; }
+      return true;
+    }
+    if (!p.up && (!p.at20 || now - p.at20 >= 3000)) {   // s'annoncer jusqu'a ce que la page soit acceptee
+      const uint8_t f[8] = {0x05, p.id, 0x20, 0x02, 0x11, (uint8_t)(p.id == NAV ? 0xC2 : 0xC1), 0, 0};
+      if (send_(f, false)) p.at20 = now | 1;
       return true;
     }
     return false;
@@ -404,7 +438,7 @@ class Radio {
       if (begin(init24(), now)) want24_ = false;
       return;
     }
-    if (!want26_ && !want29_ && navTick(now)) return;
+    if (!want26_ && !want29_ && (pageTick(page_[0], now) || pageTick(page_[1], now))) return;
     if (stageTick(now)) return;
     bool top29 = heads();
     if (top29 && step(high(), now)) want29_ = true;
@@ -450,7 +484,7 @@ class Radio {
   Line line_[2];
   char seg_[8][24] = {{0}}; uint8_t segN_ = 0, segI_ = 0, stage_ = 0, tries_ = 0; uint32_t stageAt_ = 0;
   char raw_[2][45] = {{0}, {0}}; uint8_t rawFmt_[2] = {0x10, 0x10}; bool want24_ = false; uint32_t rawAt_ = 0;
-  uint8_t nav_[54], navLen_ = 0, navAck_ = 0; bool navUp_ = false, navWant24_ = false, navWant26_ = false; uint32_t navAt_ = 0, nav20_ = 0, navPend_ = 0; uint8_t navMiss_ = 0, navBad_ = 0;
+  Page page_[2] = {Page(NAV), Page(TEL)};
   uint8_t mode_ = 0, pass24_ = 0; bool want29_ = false, cut24_ = false; uint8_t fmt_ = 0x10; uint32_t last29_ = 0;
   bool on_ = false, busy_ = false, waitFC_ = false, want26_ = false;
   uint8_t buf_[64], len_ = 0, off_ = 0, seq_ = 1, stMin_ = 5;

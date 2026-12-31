@@ -14,11 +14,14 @@ Le dépôt contient le launcher Android, le programme d'un ESP32 qui lit le CAN 
 - Accueil composé de tuiles déplaçables, 39 thèmes en version sombre et claire.
 - Voiture en 3D qui reproduit l'état réel : portes, feux, clignotants, essuie-glaces, volant, radars de stationnement.
 - Musique, guidage et appels de CarPlay affichés dans Nyx, par l'intermédiaire de LIVI.
-- Dashcam Wi-Fi en direct, caméra de recul avec lignes de guidage, détection des véhicules et des piétons.
+- Dashcam Wi-Fi en direct, caméra de recul avec lignes de guidage qui suivent le volant, détection des véhicules et des piétons.
 - Diagnostic moteur par OBD : codes défaut expliqués, valeurs en direct, vue des organes concernés.
 - Météo, carnet de pleins, journal des trajets et estimation de la consommation.
 - Alertes de la voiture : ampoules, niveaux, plaquettes, vitres ouvertes, frein à main ou clignotant oublié, moteur froid.
+- Lancement des scripts de CarPlay au démarrage du poste et relance de LIVI lorsque la puce Apple n'est pas détectée.
 - Titre, guidage ou valeurs de la voiture affichés au compteur de la W203.
+- Appels et messages de l'iPhone affichés au compteur, lus en Bluetooth par l'ESP32 (désactivé par défaut).
+- Boutons du volant associés à une action de Nyx, de la dashcam ou de CarPlay.
 
 ### Thèmes
 
@@ -56,6 +59,7 @@ flowchart LR
     GOC -- "port 3152" --> ZBT[zbt.py]
     ZBT --> LIVI[LIVI]
     TEL -- Wi-Fi --> LIVI
+    TEL -. "notifications (BLE)" .-> ESP
     LIVI -- "port 6443" --> NYX
     OBD[Boîtier OBD] -- Bluetooth --> NYX
     CAM[Dashcam] -- Wi-Fi --> NYX
@@ -101,7 +105,7 @@ Les dépendances et les autorisations sont détaillées dans [docs/installer.md]
 
 ## English summary
 
-Nyx is an Android launcher for car head units, with the ESP32 firmware and scripts that connect it to the car's CAN bus. It provides a live 3D car, 39 themes, CarPlay integration through [LIVI](https://github.com/f-io/LIVI), dashcam and reversing camera views, OBD diagnostics and instrument cluster text. It was developed on a Mercedes W203 with a QF001/K706 head unit; `docs/adapter.md` lists what to change for other hardware. The interface and documentation are in French; most code comments are in English. Some features require root, and the ESP32 firmware transmits on the vehicle network: read `docs/securite.md` first. No warranty.
+Nyx is an Android launcher for car head units, with the ESP32 firmware and scripts that connect it to the car's CAN bus. It provides a live 3D car, 39 themes, CarPlay integration through [LIVI](https://github.com/f-io/LIVI), dashcam and reversing camera views, OBD diagnostics steering wheel button actions, and instrument cluster text including iPhone call and message notifications. It was developed on a Mercedes W203 with a QF001/K706 head unit; `docs/adapter.md` lists what to change for other hardware. The interface and documentation are in French; most code comments are in English. Some features require root, and the ESP32 firmware transmits on the vehicle network: read `docs/securite.md` first. No warranty.
 
 ## Licence
 

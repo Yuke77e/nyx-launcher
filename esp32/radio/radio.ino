@@ -30,6 +30,8 @@
 //   K:<2 octets hexa> -> question de lecture au module des radars (diag.h) ; reponse K:<hexa> ou K:- <raison>
 //   G:<1092|3E02> -> ouvre ou garde ouverte la session de diagnostic (trame 0x01C, tous les modules) ; rien d'autre n'est accepte
 //   U:<taille> <md5> -> mise a jour du programme par cette liaison (maj.h)
+//   Y:<hex> -> page TEL (essai) : contenu du message 26, comme N: ; Y: seul = arrete
+//   B:<1|0|r|o> -> lien Bluetooth avec l'iPhone (bt.h) ; ses notifications sortent en lignes N: (ancs.h), rien n'est garde
 //   f<id hex> -> filtre sur un seul identifiant (ex: f1A4), "f" seul = pas de filtre
 
 #include <Arduino.h>
@@ -42,6 +44,7 @@
 #include "maj.h"
 #include "diag.h"
 #include <Update.h>
+#include "bt.h"
 
 #define CAN_TX GPIO_NUM_5
 #define CAN_RX GPIO_NUM_6
@@ -121,6 +124,7 @@ static void pollTx() {
   envoi.tick(micros());
 }
 static Radio radio(sendFrame);
+static Bt bt;
 
 // Questions au module des radars (diag.h), entre deux messages du compteur
 static bool sendDiag(const uint8_t d[8]) {
@@ -214,10 +218,17 @@ static void handleCommand() {
       char h[3] = {buf[2], buf[3], 0};
       radio.setTry(buf + 6, buf[1] == 'h', strtol(h, nullptr, 16), buf[4] == '1');
     }
-    else if (buf[0] == 'N' && buf[1] == ':') {
+    else if (buf[0] == 'B' && buf[1] == ':') bt.command(buf + 2);
+    else if ((buf[0] == 'N' || buf[0] == 'Y') && buf[1] == ':') {
+      bool tel = buf[0] == 'Y';
       uint8_t b[60], n = 0; const char *p = buf + 2; unsigned v;
       while (n < sizeof(b) && sscanf(p, "%2x", &v) == 1 && p[1]) { b[n++] = v; p += 2; }
-      if (!n) radio.navOff(); else if (*p || !radio.setNav(b, n)) out("I:page NAV : contenu refuse");
+      if (!n) radio.pageOff(tel); else if (*p || !radio.setPage(tel, b, n)) out("I:page NAV ou TEL : contenu refuse");
+    }
+    else if ((buf[0] == 'Q' || buf[0] == 'Z') && buf[1] == ':') {     // essais de mise en page de la page NAV
+      uint8_t b[32], n = 0; const char *p = buf + 2; unsigned v;
+      while (n < sizeof(b) && sscanf(p, "%2x", &v) == 1 && p[1]) { b[n++] = v; p += 2; }
+      if (*p || !(buf[0] == 'Q' ? radio.setInit(b, n) : radio.setExtra(b, n))) out("I:page NAV : mise en page refusee");
     }
     else if (buf[0] == 'K' && buf[1] == ':') {
       unsigned a, b2; uint8_t q[2];
@@ -232,12 +243,12 @@ static void handleCommand() {
     }
     else if (buf[0] == 'C' && buf[1] == ':') setClock(buf + 2);
     else if (buf[0] == 'U' && buf[1] == ':') {
-      radioOff("mise a jour");
+      radioOff("mise a jour"); bt.pause();
       detachInterrupt(digitalPinToInterrupt(CAN_RX)); twai_stop();     // rien d'autre pendant l'ecriture
       bool ok = miseAJour(buf + 2, *from, Update, out, millis, [] { delay(1); });
       delay(300);
       if (ok) ESP.restart();
-      twai_start(); attachInterrupt(digitalPinToInterrupt(CAN_RX), onEdge, CHANGE);
+      bt.resume(); twai_start(); attachInterrupt(digitalPinToInterrupt(CAN_RX), onEdge, CHANGE);
     }
     else if (buf[0] == 'a') { modeAll = true;  out("I:mode tout"); }
     else if (buf[0] == 'd') { modeAll = false; memset(seen, 0, sizeof(seen)); out("I:mode differences"); }
@@ -260,14 +271,16 @@ void setup() {
 #endif
   { Preferences p; if (p.begin("radio", true)) { radio.setMode(p.getUChar("mode", 2)); p.end(); } else radio.setMode(2); }
   delay(1500);
-  out("I:radio v18 CAN B W203 83.3k, demarre en ecoute seule");
+  out("I:radio v20 CAN B W203 83.3k, demarre en ecoute seule");
   out(startCan(TWAI_MODE_LISTEN_ONLY) ? "I:CAN demarre" : "I:ERREUR demarrage CAN");
   lastCyc = ESP.getCycleCount();
   attachInterrupt(digitalPinToInterrupt(CAN_RX), onEdge, CHANGE);
+  bt.begin();
 }
 
 void loop() {
   handleCommand();
+  if (char *l = bt.line()) { out(l); memset(l, 0, strlen(l)); free(l); }
 
   twai_message_t m;
   while (twai_receive(&m, 0) == ESP_OK) {
@@ -325,10 +338,11 @@ void loop() {
                   (unsigned long)e, (unsigned long)pct, (unsigned long)bit);
     out(l);
     if (radio.on()) {
-      char q[380]; snprintf(q, sizeof(q), "R:on=1,mode=%u,chocs=%lu,perdues=%lu,reessais=%lu,passe24=%lu,boite=%d,nav=%d,navok=%lu,navnok=%lu,navmuet=%lu,bloque=%lu,passe=%lu,ok=%lu,nok=%lu,txerr=%lu,txt=%s", radio.mode(), (unsigned long)envoi.chocs, (unsigned long)envoi.perdues, (unsigned long)envoi.reessais, (unsigned long)radio.passed24, radio.withBox(now) ? 1 : 0, radio.navUp() ? 1 : 0, (unsigned long)radio.navOk, (unsigned long)radio.navNok, (unsigned long)radio.navMute, (unsigned long)radio.blocked, (unsigned long)radio.passed, (unsigned long)radio.okCount,
+      char q[440]; snprintf(q, sizeof(q), "R:on=1,v=20,mode=%u,chocs=%lu,perdues=%lu,reessais=%lu,passe24=%lu,boite=%d,nav=%d,navok=%lu,navnok=%lu,navmuet=%lu,telok=%lu,telnok=%lu,telmuet=%lu,bloque=%lu,passe=%lu,ok=%lu,nok=%lu,txerr=%lu,txt=%s", radio.mode(), (unsigned long)envoi.chocs, (unsigned long)envoi.perdues, (unsigned long)envoi.reessais, (unsigned long)radio.passed24, radio.withBox(now) ? 1 : 0, radio.navUp() ? 1 : 0, (unsigned long)radio.navOk, (unsigned long)radio.navNok, (unsigned long)radio.navMute, (unsigned long)radio.telOk(), (unsigned long)radio.telNok(), (unsigned long)radio.telMute(), (unsigned long)radio.blocked, (unsigned long)radio.passed, (unsigned long)radio.okCount,
                             (unsigned long)radio.nokCount, (unsigned long)s.tx_error_counter, radio.text());
       out(q);
     } else { char q[24]; snprintf(q, sizeof(q), "R:on=0,mode=%u", radio.mode()); out(q); }
+    { char b[80]; bt.state(b, sizeof(b)); out(b); }
     lastFps = rxSec;
     rxSec = 0;
   }
